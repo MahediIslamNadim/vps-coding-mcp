@@ -4,7 +4,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$APP_DIR"
 
-echo "==> Setting up VPS Coding & 3D Motion Graphics MCP Server in $APP_DIR"
+echo "==> Setting up VPS Coding & Video Studio MCP Server in $APP_DIR"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "Error: python3 is required (Python 3.10+)."
@@ -12,13 +12,13 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
-  echo "==> FFmpeg not found. Attempting to install ffmpeg (needed for 3D MP4 video rendering)..."
+  echo "==> FFmpeg not found. Attempting to install ffmpeg (needed for 3D & Pro Video Editing)..."
   if command -v sudo >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
     sudo apt-get update && sudo apt-get install -y ffmpeg || true
   elif command -v apt-get >/dev/null 2>&1; then
     apt-get update && apt-get install -y ffmpeg || true
   else
-    echo "Warning: Please install ffmpeg manually to enable 3D MP4 video rendering."
+    echo "Warning: Please install ffmpeg manually to enable video rendering/editing."
   fi
 fi
 
@@ -47,11 +47,12 @@ MCP_HOST=0.0.0.0
 MCP_PORT=8765
 MCP_SECRET_TOKEN=${TOKEN}
 WORKSPACE_DIR=${DEFAULT_WS}
+ALLOW_TOOL_INSTALL=true
 CMD_TIMEOUT_SECONDS=60
 MAX_OUTPUT_CHARS=20000
 EOF
   chmod 600 .env
-  echo "==> Created .env automatically with a secure random token."
+  echo "==> Created .env automatically with a secure random token (ALLOW_TOOL_INSTALL=true)."
 else
   echo "==> Existing .env found; keeping your current settings."
 fi

@@ -2,8 +2,9 @@
 VPS & Local Coding + 3D Motion Graphics + Pro Video Editing MCP Server
 (Cross-Platform: Linux, macOS & Windows + Built-in Web Control Panel)
 ----------------------------------------------------------------------
-A full coding-agent, 3D motion-graphics studio, and CapCut-style pro video
-editor exposed via Model Context Protocol (FastMCP Streamable HTTP).
+A full coding-agent, 3D motion-graphics studio, CapCut-style pro video
+editor, and tool/package installer exposed via Model Context Protocol
+(FastMCP Streamable HTTP).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -45,6 +47,12 @@ MCP_PORT = int(os.getenv("MCP_PORT", "8765"))
 MCP_SECRET_TOKEN = os.getenv("MCP_SECRET_TOKEN", "").strip()
 _raw_workspace = os.getenv("WORKSPACE_DIR", "").strip()
 WORKSPACE_DIR = Path(_raw_workspace if _raw_workspace else os.path.expanduser("~")).resolve()
+ALLOW_TOOL_INSTALL = os.getenv("ALLOW_TOOL_INSTALL", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 CMD_TIMEOUT_SECONDS = int(os.getenv("CMD_TIMEOUT_SECONDS", "60"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "20000"))
 
@@ -88,6 +96,8 @@ BLOCKED_COMMAND_PATTERNS = [
     r"\bdel\s+/f\s+/s\s+/q\s+[a-zA-Z]:\\?\*?\s*$",
 ]
 
+SAFE_PACKAGE_RE = re.compile(r"^[a-zA-Z0-9._@/:+\[\],>=<~=-]+$")
+
 
 @dataclass
 class ManagedApp:
@@ -121,7 +131,10 @@ MANAGED_APPS: dict[str, ManagedApp] = {}
 mcp = FastMCP(
     name="vps-coding-mcp",
     instructions=(
-        "Full cross-platform remote coding, 3D motion graphics, and CapCut-style pro video editing server. "
+        "Full cross-platform remote coding, 3D motion graphics, CapCut-style video editing, "
+        "and self-installing tool server (Linux, macOS, Windows). "
+        "If a required CLI or library is missing, call check_installed_tools and install_tool "
+        "(supports apt, pip, npm, winget, playwright) when ALLOW_TOOL_INSTALL is enabled. "
         "Coding: list_directory, search_files, read_file, edit_file, write_file, start_app, wait_for_port, "
         "get_app_logs, preview_page, inspect_page, interact_and_preview. "
         "3D Motion Graphics: create_3d_scene_template, preview_3d_frame, render_3d_video. "
@@ -221,6 +234,7 @@ async def health_check(_request: Request) -> JSONResponse:
             "service": "vps-coding-mcp",
             "platform": platform.system(),
             "workspace": str(WORKSPACE_DIR),
+            "allow_tool_install": ALLOW_TOOL_INSTALL,
             "running_apps": sum(1 for app in MANAGED_APPS.values() if app.is_running()),
             "has_ffmpeg": shutil.which("ffmpeg") is not None,
         }
@@ -253,7 +267,7 @@ async def landing_page(_request: Request) -> HTMLResponse:
   <div class="card">
     <div class="badge">● Online · {html.escape(platform.system())}</div>
     <h1>VPS Coding & Video Studio MCP</h1>
-    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and watch rendered/edited videos.</p>
+    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage permissions & running apps, and watch rendered videos.</p>
     <form onsubmit="event.preventDefault(); const t=document.getElementById('tok').value.trim(); if(t) location.href='/dashboard/'+encodeURIComponent(t);">
       <input id="tok" type="password" placeholder="Paste MCP_SECRET_TOKEN here..." required>
       <button type="submit">Open Control Panel</button>
@@ -283,6 +297,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     has_video = (PREVIEWS_DIR / "latest_video.mp4").exists()
     safe_ws = html.escape(str(WORKSPACE_DIR))
     safe_token = html.escape(token)
+    checked_attr = "checked" if ALLOW_TOOL_INSTALL else ""
     ts = int(time.time())
 
     preview_html = (
@@ -328,6 +343,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     pre {{ background: #020617; border: 1px solid #334155; border-radius: 10px; padding: 12px; overflow: auto; max-height: 260px; font-size: 12px; color: #cbd5e1; }}
     img.preview, video.preview {{ width: 100%; border-radius: 12px; border: 1px solid #334155; margin-top: 10px; background: #020617; }}
     .toast {{ color: #4ade80; font-size: 13px; margin-left: 8px; }}
+    .check-row {{ display: flex; align-items: center; gap: 10px; margin: 12px 0 16px; color: #e2e8f0; font-size: 14px; }}
   </style>
 </head>
 <body>
@@ -357,15 +373,19 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     </div>
 
     <div class="card">
-      <h2>2. Workspace Settings (No .env editing needed)</h2>
+      <h2>2. Workspace & Permission Settings</h2>
       <div class="row" style="margin-bottom:10px;">
-        <label style="width:140px;">Workspace Folder</label>
+        <label style="width:150px;">Workspace Folder</label>
         <input id="wsInput" type="text" value="{safe_ws}">
       </div>
-      <div class="row" style="margin-bottom:14px;">
-        <label style="width:140px;">Command Timeout (s)</label>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:150px;">Command Timeout (s)</label>
         <input id="timeoutInput" type="number" value="{CMD_TIMEOUT_SECONDS}" min="5" max="300">
       </div>
+      <label class="check-row">
+        <input id="installToggle" type="checkbox" {checked_attr} style="width:18px;height:18px;">
+        <span><strong>Allow AI to install needed tools & packages</strong> (<code>apt</code>, <code>pip</code>, <code>npm</code>, <code>winget</code>, <code>playwright</code>)</span>
+      </label>
       <button onclick="saveSettings()">Save Settings</button>
       <span id="saveMsg" class="toast"></span>
     </div>
@@ -410,7 +430,8 @@ async def dashboard_page(request: Request) -> HTMLResponse:
         headers: {{ "Content-Type": "application/json" }},
         body: JSON.stringify({{
           workspace_dir: document.getElementById("wsInput").value.trim(),
-          cmd_timeout_seconds: Number(document.getElementById("timeoutInput").value)
+          cmd_timeout_seconds: Number(document.getElementById("timeoutInput").value),
+          allow_tool_install: document.getElementById("installToggle").checked
         }})
       }});
       const data = await res.json();
@@ -458,8 +479,8 @@ async def dashboard_page(request: Request) -> HTMLResponse:
 
 @mcp.custom_route("/api/{token}/settings", methods=["POST"])
 async def update_settings_api(request: Request) -> JSONResponse:
-    """Update WORKSPACE_DIR and CMD_TIMEOUT_SECONDS from the Control Panel."""
-    global WORKSPACE_DIR, CMD_TIMEOUT_SECONDS
+    """Update WORKSPACE_DIR, CMD_TIMEOUT_SECONDS, and ALLOW_TOOL_INSTALL from the Control Panel."""
+    global WORKSPACE_DIR, CMD_TIMEOUT_SECONDS, ALLOW_TOOL_INSTALL
 
     token = request.path_params.get("token", "")
     if not _is_valid_token(token):
@@ -468,6 +489,7 @@ async def update_settings_api(request: Request) -> JSONResponse:
     body = await request.json()
     new_ws_raw = str(body.get("workspace_dir", "")).strip()
     new_timeout = int(body.get("cmd_timeout_seconds", CMD_TIMEOUT_SECONDS))
+    new_allow_install = bool(body.get("allow_tool_install", ALLOW_TOOL_INSTALL))
 
     if not new_ws_raw:
         return JSONResponse({"error": "Workspace folder cannot be empty."}, status_code=400)
@@ -479,18 +501,21 @@ async def update_settings_api(request: Request) -> JSONResponse:
     new_timeout = max(5, min(new_timeout, 300))
     WORKSPACE_DIR = new_ws
     CMD_TIMEOUT_SECONDS = new_timeout
+    ALLOW_TOOL_INSTALL = new_allow_install
     _save_env_values(
         {
             "WORKSPACE_DIR": str(WORKSPACE_DIR),
             "CMD_TIMEOUT_SECONDS": str(CMD_TIMEOUT_SECONDS),
+            "ALLOW_TOOL_INSTALL": "true" if ALLOW_TOOL_INSTALL else "false",
         }
     )
     return JSONResponse(
         {
             "status": "ok",
-            "message": f"Saved! Workspace is now {WORKSPACE_DIR}",
+            "message": f"Saved! Workspace: {WORKSPACE_DIR} | Tool Install: {'ON' if ALLOW_TOOL_INSTALL else 'OFF'}",
             "workspace_dir": str(WORKSPACE_DIR),
             "cmd_timeout_seconds": CMD_TIMEOUT_SECONDS,
+            "allow_tool_install": ALLOW_TOOL_INSTALL,
         }
     )
 
@@ -536,7 +561,7 @@ async def latest_video_api(request: Request) -> FileResponse | JSONResponse:
 
 
 # ============================================================================
-# 1. File & Codebase Tools
+# 1. File, Codebase & Tool Installer
 # ============================================================================
 
 
@@ -747,7 +772,7 @@ def git_status(path: str = ".") -> str:
 
 @mcp.tool()
 def system_info() -> dict[str, Any]:
-    """Return host system metrics (OS, disk usage, Python/Node/Playwright/FFmpeg availability)."""
+    """Return host system metrics (OS, disk usage, Python/Node/Playwright/FFmpeg availability & permissions)."""
     disk = shutil.disk_usage(WORKSPACE_DIR)
     try:
         import playwright  # noqa: F401
@@ -761,6 +786,7 @@ def system_info() -> dict[str, Any]:
         "system": platform.system(),
         "python": platform.python_version(),
         "workspace": str(WORKSPACE_DIR),
+        "allow_tool_install": ALLOW_TOOL_INSTALL,
         "disk_total_gb": round(disk.total / (1024**3), 2),
         "disk_free_gb": round(disk.free / (1024**3), 2),
         "has_git": shutil.which("git") is not None,
@@ -769,8 +795,151 @@ def system_info() -> dict[str, Any]:
         "has_playwright": has_playwright,
         "has_ffmpeg": shutil.which("ffmpeg") is not None,
         "has_ffprobe": shutil.which("ffprobe") is not None,
+        "has_winget": shutil.which("winget") is not None,
+        "has_apt": shutil.which("apt-get") is not None,
         "managed_apps_running": sum(1 for a in MANAGED_APPS.values() if a.is_running()),
     }
+
+
+@mcp.tool()
+def check_installed_tools(tools_json: str | None = None) -> dict[str, Any]:
+    """
+    Check whether common CLI tools are installed on this machine (and where they live).
+    Optionally pass tools_json as a JSON array (e.g. '["ffmpeg", "node", "imagemagick"]').
+    """
+    default_tools = [
+        "python3" if not IS_WINDOWS else "python",
+        "git",
+        "node",
+        "npm",
+        "npx",
+        "ffmpeg",
+        "ffprobe",
+        "curl",
+        "cloudflared",
+        "sox",
+        "convert",
+    ]
+    tools = json.loads(tools_json) if tools_json else default_tools
+    if not isinstance(tools, list):
+        return {"error": "tools_json must be a JSON array of tool names."}
+
+    results: dict[str, Any] = {}
+    for t in tools:
+        name = str(t).strip()
+        found = shutil.which(name)
+        results[name] = {"installed": found is not None, "path": found}
+    return {
+        "platform": platform.system(),
+        "allow_tool_install": ALLOW_TOOL_INSTALL,
+        "tools": results,
+    }
+
+
+@mcp.tool()
+def install_tool(
+    package: str,
+    manager: str = "auto",
+    cwd: str = ".",
+    global_install: bool = True,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    """
+    Install a needed tool, CLI, or library when ALLOW_TOOL_INSTALL=true.
+    - package: package name/spec (e.g. 'ffmpeg', 'pillow', 'typescript', 'Gyan.FFmpeg', 'chromium').
+    - manager: 'auto', 'pip', 'apt', 'npm', 'winget', or 'playwright'.
+    - cwd: project folder (used when manager='npm' and global_install=False).
+    - timeout: max install time in seconds (default 300).
+    """
+    if not ALLOW_TOOL_INSTALL:
+        return {
+            "error": (
+                "Tool installation is currently disabled (ALLOW_TOOL_INSTALL=false). "
+                "Enable it in the Web Control Panel or set ALLOW_TOOL_INSTALL=true in .env."
+            )
+        }
+
+    pkg = package.strip()
+    if not pkg or not SAFE_PACKAGE_RE.match(pkg):
+        return {"error": f"Invalid package name: '{package}'"}
+
+    mgr = manager.lower().strip()
+    if mgr == "auto":
+        mgr = "winget" if IS_WINDOWS else "apt"
+
+    timeout = max(15, min(int(timeout), 600))
+    work_dir = _resolve_safe_path(cwd)
+    env = os.environ.copy()
+
+    if mgr == "pip":
+        cmd = [sys.executable, "-m", "pip", "install", pkg]
+    elif mgr == "playwright":
+        cmd = [sys.executable, "-m", "playwright", "install", pkg]
+    elif mgr == "npm":
+        npm_bin = shutil.which("npm.cmd" if IS_WINDOWS else "npm") or shutil.which("npm")
+        if not npm_bin:
+            return {"error": "npm is not installed. Install Node.js first."}
+        cmd = [npm_bin, "install", "-g", pkg] if global_install else [npm_bin, "install", pkg]
+    elif mgr == "apt":
+        if IS_WINDOWS:
+            return {"error": "apt is only available on Debian/Ubuntu Linux. Use manager='winget' or 'pip' on Windows."}
+        apt_bin = shutil.which("apt-get")
+        if not apt_bin:
+            return {"error": "apt-get not found on this Linux distribution."}
+        env["DEBIAN_FRONTEND"] = "noninteractive"
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        prefix = [] if is_root else ["sudo", "-n"]
+        # Run apt-get update first, then install
+        subprocess.run(
+            prefix + [apt_bin, "update", "-y"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        cmd = prefix + [apt_bin, "install", "-y", pkg]
+    elif mgr == "winget":
+        if not IS_WINDOWS:
+            return {"error": "winget is only available on Windows. Use manager='apt' or 'pip' on Linux."}
+        winget_bin = shutil.which("winget")
+        if not winget_bin:
+            return {"error": "winget not found on this Windows machine."}
+        cmd = [
+            winget_bin,
+            "install",
+            "--id",
+            pkg,
+            "-e",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+            "--silent",
+        ]
+    else:
+        return {"error": f"Unsupported manager '{manager}'. Use: auto, pip, apt, npm, winget, playwright."}
+
+    t0 = time.time()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(work_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return {
+            "status": "installed" if proc.returncode == 0 else "failed",
+            "manager": mgr,
+            "package": pkg,
+            "exit_code": proc.returncode,
+            "elapsed_sec": round(time.time() - t0, 2),
+            "stdout": _truncate(proc.stdout, 8000),
+            "stderr": _truncate(proc.stderr, 8000),
+        }
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "manager": mgr, "package": pkg, "error": f"Timed out after {timeout}s"}
 
 
 # ============================================================================
@@ -1473,11 +1642,7 @@ def concat_with_transitions(
     height: int | None = None,
     fps: int = 30,
 ) -> dict[str, Any]:
-    """
-    Join multiple video clips with CapCut-style smooth transitions and audio crossfades.
-    - clip_paths_json: JSON array of clip paths inside WORKSPACE_DIR (e.g. '["clips/1.mp4", "clips/2.mp4"]').
-    - transition: fade, fadeblack, wipeleft, wiperight, slideleft, slideright, smoothleft, smoothright, circleopen, dissolve, zoomin, radial.
-    """
+    """Join multiple video clips with CapCut-style smooth xfade transitions and audio crossfades."""
     raw_list = json.loads(clip_paths_json)
     if not isinstance(raw_list, list) or len(raw_list) < 2:
         return {"error": "clip_paths_json must be a JSON array with at least 2 video paths."}
@@ -1512,10 +1677,7 @@ def color_grade_and_effects(
     fade_in_sec: float = 0.0,
     fade_out_sec: float = 0.0,
 ) -> dict[str, Any]:
-    """
-    Apply CapCut-style cinematic color grading and visual effects.
-    Presets: cinematic, warm, cool, teal_orange, vintage, bw_dramatic, vibrant, none.
-    """
+    """Apply CapCut-style cinematic color grading and visual effects."""
     src = _resolve_safe_path(input_path)
     dst = _resolve_safe_path(output_path)
     if not src.is_file():
@@ -1549,11 +1711,7 @@ def add_subtitles_and_text(
     position: str = "bottom",
     subtitle_style: str = "capcut_bold",
 ) -> dict[str, Any]:
-    """
-    Burn styled CapCut-like subtitles (.srt) and/or bold title text overlays onto a video.
-    subtitle_style options: capcut_bold, yellow_pop, boxed.
-    position options: top, center, bottom.
-    """
+    """Burn styled CapCut-like subtitles (.srt) and/or bold title text overlays onto a video."""
     src = _resolve_safe_path(input_path)
     dst = _resolve_safe_path(output_path)
     if not src.is_file():
@@ -1590,10 +1748,7 @@ def mix_audio_tracks(
     normalize_loudness: bool = True,
     fade_out_audio_sec: float = 1.0,
 ) -> dict[str, Any]:
-    """
-    Pro multi-track audio mixer: combine video audio, voiceover, and looping background music
-    with per-track volume control, broadcast -14 LUFS loudness normalization, and audio fade-out.
-    """
+    """Pro multi-track audio mixer: combine video audio, voiceover, and looping BGM with -14 LUFS loudnorm."""
     src = _resolve_safe_path(video_path)
     dst = _resolve_safe_path(output_path)
     if not src.is_file():
@@ -1627,10 +1782,7 @@ def resize_for_platform(
     platform_preset: str = "shorts",
     blur_background: bool = True,
 ) -> dict[str, Any]:
-    """
-    Reframe video for social platforms: shorts/reels/tiktok (1080x1920), youtube (1920x1080),
-    square (1080x1080), or portrait (1080x1350). Set blur_background=True for CapCut-style blurred canvas fill.
-    """
+    """Reframe video for Shorts/Reels/TikTok (9:16), YouTube (16:9), Square (1:1), or Portrait (4:5)."""
     src = _resolve_safe_path(input_path)
     dst = _resolve_safe_path(output_path)
     if not src.is_file():
@@ -1656,10 +1808,7 @@ def overlay_pip_or_watermark(
     start_sec: float = 0.0,
     end_sec: float | None = None,
 ) -> dict[str, Any]:
-    """
-    Add a Picture-in-Picture (PiP) video or PNG logo/watermark overlay onto a video.
-    position options: top_left, top_right, bottom_left, bottom_right, center.
-    """
+    """Add a Picture-in-Picture (PiP) video or PNG logo/watermark overlay onto a video."""
     base = _resolve_safe_path(base_video_path)
     ov = _resolve_safe_path(overlay_path)
     dst = _resolve_safe_path(output_path)
@@ -1696,6 +1845,7 @@ def main() -> None:
     print(f"  Control Panel: http://127.0.0.1:{MCP_PORT}/dashboard/{MCP_SECRET_TOKEN}")
     print(f"  MCP Endpoint:  http://127.0.0.1:{MCP_PORT}{mcp_path}")
     print(f"  Workspace:     {WORKSPACE_DIR}")
+    print(f"  Tool Install:  {'ENABLED' if ALLOW_TOOL_INSTALL else 'DISABLED'}")
     print("============================================================")
     print("")
 

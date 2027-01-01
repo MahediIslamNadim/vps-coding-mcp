@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $AppDir
 
-Write-Host "==> Setting up VPS Coding & 3D Motion Graphics MCP Server on Windows..." -ForegroundColor Cyan
+Write-Host "==> Setting up VPS Coding & Video Studio MCP Server on Windows..." -ForegroundColor Cyan
 
 $PythonCmd = $null
 if (Get-Command python -ErrorAction SilentlyContinue) {
@@ -16,7 +16,7 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 }
 
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Write-Host "==> Note: ffmpeg not found in PATH. For 3D MP4 video rendering, install it via:" -ForegroundColor Yellow
+    Write-Host "==> Note: ffmpeg not found in PATH. For 3D & Pro Video Editing, install it via:" -ForegroundColor Yellow
     Write-Host "    winget install Gyan.FFmpeg" -ForegroundColor Yellow
 }
 
@@ -44,10 +44,11 @@ MCP_HOST=0.0.0.0
 MCP_PORT=8765
 MCP_SECRET_TOKEN=$Token
 WORKSPACE_DIR=$DefaultWs
+ALLOW_TOOL_INSTALL=true
 CMD_TIMEOUT_SECONDS=60
 MAX_OUTPUT_CHARS=20000
 "@ | Set-Content -Path ".env" -Encoding UTF8
-    Write-Host "==> Created .env automatically with a secure random token." -ForegroundColor Green
+    Write-Host "==> Created .env automatically with a secure random token (ALLOW_TOOL_INSTALL=true)." -ForegroundColor Green
 } else {
     Write-Host "==> Existing .env found; keeping your current settings."
 }
