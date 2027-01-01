@@ -3,16 +3,15 @@ $ErrorActionPreference = "Stop"
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $AppDir
 
-Write-Host "==> Setting up vps-coding-mcp on Windows in $AppDir" -ForegroundColor Cyan
+Write-Host "==> Setting up VPS Coding MCP Server on Windows..." -ForegroundColor Cyan
 
-# Locate Python 3
 $PythonCmd = $null
 if (Get-Command python -ErrorAction SilentlyContinue) {
     $PythonCmd = "python"
 } elseif (Get-Command py -ErrorAction SilentlyContinue) {
     $PythonCmd = "py -3"
 } else {
-    Write-Error "Python 3.10+ is required. Install it from https://www.python.org/downloads/ and check 'Add Python to PATH'."
+    Write-Error "Python 3.10+ is required. Download it from https://www.python.org/downloads/ and check 'Add Python to PATH'."
     exit 1
 }
 
@@ -25,11 +24,11 @@ $VenvPython = Join-Path $AppDir ".venv\Scripts\python.exe"
 $VenvPip = Join-Path $AppDir ".venv\Scripts\pip.exe"
 $VenvPlaywright = Join-Path $AppDir ".venv\Scripts\playwright.exe"
 
-Write-Host "==> Installing Python dependencies..."
+Write-Host "==> Installing Python packages..."
 & $VenvPython -m pip install --upgrade pip | Out-Null
 & $VenvPip install -r requirements.txt
 
-Write-Host "==> Installing Playwright headless Chromium for live UI previews..."
+Write-Host "==> Installing Playwright Chromium (for live UI preview screenshots)..."
 & $VenvPlaywright install chromium
 
 if (-not (Test-Path ".env")) {
@@ -43,12 +42,11 @@ WORKSPACE_DIR=$DefaultWs
 CMD_TIMEOUT_SECONDS=60
 MAX_OUTPUT_CHARS=20000
 "@ | Set-Content -Path ".env" -Encoding UTF8
-    Write-Host "==> Created .env with a fresh random MCP_SECRET_TOKEN and WORKSPACE_DIR=$DefaultWs" -ForegroundColor Green
+    Write-Host "==> Created .env automatically with a secure random token." -ForegroundColor Green
 } else {
-    Write-Host "==> Existing .env found; keeping current configuration."
+    Write-Host "==> Existing .env found; keeping your current settings."
 }
 
-# Read MCP_PORT and MCP_SECRET_TOKEN from .env
 $EnvMap = @{}
 Get-Content ".env" | ForEach-Object {
     if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
@@ -60,18 +58,13 @@ $SecretToken = $EnvMap["MCP_SECRET_TOKEN"]
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
-Write-Host "Windows Setup Complete! (Includes Playwright Live Preview)" -ForegroundColor Green
+Write-Host "  Windows Setup Complete!" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green
-Write-Host "1) Start the MCP server:"
-Write-Host "   .\.venv\Scripts\python.exe server.py"
-Write-Host ""
-Write-Host "2) Expose your local Windows port over HTTPS (in a 2nd terminal):"
-Write-Host "   cloudflared tunnel --url http://127.0.0.1:$Port"
-Write-Host "   (Install cloudflared via: winget install Cloudflare.cloudflared)"
-Write-Host ""
-Write-Host "3) Combine your HTTPS tunnel URL with your secret path:"
-Write-Host "   https://<your-tunnel-host>/mcp/$SecretToken"
-Write-Host ""
-Write-Host "4) Open https://gemini.google.com/customize/connectors -> + Custom"
-Write-Host "   Paste the full URL above, click Next, and Connect."
+Write-Host "  1) Start server:    Double-click start.bat"
+Write-Host "  2) Local Dashboard: http://127.0.0.1:$Port/dashboard/$SecretToken"
+Write-Host "  3) Get HTTPS URL (2nd terminal):"
+Write-Host "     cloudflared tunnel --url http://127.0.0.1:$Port"
+Write-Host "     (Install once: winget install Cloudflare.cloudflared)"
+Write-Host "  4) Open https://<tunnel-url>/dashboard/$SecretToken -> click 'Copy URL'"
+Write-Host "     and paste it into https://gemini.google.com/customize/connectors"
 Write-Host "============================================================" -ForegroundColor Green

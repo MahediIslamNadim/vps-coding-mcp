@@ -1,19 +1,21 @@
 """
-VPS & Local Coding MCP Server (Cross-Platform: Linux, macOS & Windows)
-----------------------------------------------------------------------
+VPS & Local Coding MCP Server (Cross-Platform + Beginner-Friendly Web Dashboard)
+--------------------------------------------------------------------------------
 A full coding-agent Model Context Protocol (MCP) server built with FastMCP
 and Playwright for remote coding, background app management, live headless
-browser screenshot previews, console/network error inspection, and interactive
-UI testing on Ubuntu/Linux VPS or Windows PCs.
+browser screenshot previews, console/network error inspection, interactive
+UI testing, and a built-in Web Control Panel on Linux, macOS, and Windows.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import html
 import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -28,9 +30,11 @@ from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.utilities.types import Image
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 
-load_dotenv()
+APP_ROOT = Path(__file__).resolve().parent
+ENV_FILE = APP_ROOT / ".env"
+load_dotenv(ENV_FILE)
 
 IS_WINDOWS = os.name == "nt"
 
@@ -42,7 +46,6 @@ WORKSPACE_DIR = Path(_raw_workspace if _raw_workspace else os.path.expanduser("~
 CMD_TIMEOUT_SECONDS = int(os.getenv("CMD_TIMEOUT_SECONDS", "60"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "20000"))
 
-APP_ROOT = Path(__file__).resolve().parent
 LOGS_DIR = APP_ROOT / ".mcp_logs"
 PREVIEWS_DIR = APP_ROOT / ".mcp_previews"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -160,6 +163,39 @@ def _validate_preview_url(url: str) -> str:
     return url
 
 
+def _is_valid_token(candidate: str) -> bool:
+    return bool(MCP_SECRET_TOKEN) and secrets.compare_digest(candidate, MCP_SECRET_TOKEN)
+
+
+def _save_env_values(updates: dict[str, str]) -> None:
+    lines: list[str] = []
+    if ENV_FILE.exists():
+        lines = ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    remaining = dict(updates)
+    new_lines: list[str] = []
+    for line in lines:
+        matched = False
+        for key, val in list(remaining.items()):
+            if re.match(rf"^\s*{re.escape(key)}\s*=", line):
+                new_lines.append(f"{key}={val}")
+                del remaining[key]
+                matched = True
+                break
+        if not matched:
+            new_lines.append(line)
+
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={val}")
+
+    ENV_FILE.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+# ============================================================================
+# 0. Health Check & Beginner-Friendly Web Control Panel
+# ============================================================================
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health_check(_request: Request) -> JSONResponse:
     """Public health check endpoint (never exposes secret token)."""
@@ -172,6 +208,283 @@ async def health_check(_request: Request) -> JSONResponse:
             "running_apps": sum(1 for app in MANAGED_APPS.values() if app.is_running()),
         }
     )
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def landing_page(_request: Request) -> HTMLResponse:
+    """Safe public landing page that lets the owner unlock the Control Panel with their token."""
+    running = sum(1 for app in MANAGED_APPS.values() if app.is_running())
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>VPS Coding MCP Server</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 32px 16px; display: flex; justify-content: center; }}
+    .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; max-width: 520px; width: 100%; padding: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }}
+    .badge {{ display: inline-flex; align-items: center; gap: 8px; background: rgba(34,197,94,0.15); color: #4ade80; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }}
+    h1 {{ margin: 14px 0 8px; font-size: 24px; }}
+    p {{ color: #94a3b8; line-height: 1.5; font-size: 14px; }}
+    input {{ width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px; margin: 12px 0; }}
+    button {{ width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #3b82f6; color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }}
+    button:hover {{ background: #2563eb; }}
+    .meta {{ margin-top: 18px; font-size: 12px; color: #64748b; display: flex; justify-content: space-between; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">● Online · {html.escape(platform.system())}</div>
+    <h1>VPS Coding MCP Server</h1>
+    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and view live previews.</p>
+    <form onsubmit="event.preventDefault(); const t=document.getElementById('tok').value.trim(); if(t) location.href='/dashboard/'+encodeURIComponent(t);">
+      <input id="tok" type="password" placeholder="Paste MCP_SECRET_TOKEN here..." required>
+      <button type="submit">Open Control Panel</button>
+    </form>
+    <div class="meta">
+      <span>Running apps: {running}</span>
+      <span>Health: /health</span>
+    </div>
+  </div>
+</body>
+</html>"""
+    return HTMLResponse(page)
+
+
+@mcp.custom_route("/dashboard/{token}", methods=["GET"])
+async def dashboard_page(request: Request) -> HTMLResponse:
+    """Protected beginner-friendly Control Panel Web UI."""
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return HTMLResponse(
+            "<h2>403 Forbidden</h2><p>Invalid MCP_SECRET_TOKEN. Check your <code>.env</code> file.</p>",
+            status_code=403,
+        )
+
+    apps_json = json.dumps([a.to_dict() for a in MANAGED_APPS.values()])
+    has_preview = (PREVIEWS_DIR / "latest_preview.png").exists()
+    safe_ws = html.escape(str(WORKSPACE_DIR))
+    safe_token = html.escape(token)
+
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Control Panel · VPS Coding MCP</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px 16px; }}
+    .wrap {{ max-width: 960px; margin: 0 auto; display: grid; gap: 20px; }}
+    .header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }}
+    .badge {{ background: rgba(34,197,94,0.15); color: #4ade80; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }}
+    .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 20px; }}
+    h1 {{ margin: 0; font-size: 24px; }}
+    h2 {{ margin: 0 0 12px; font-size: 17px; color: #f8fafc; }}
+    p, label {{ color: #94a3b8; font-size: 14px; }}
+    .row {{ display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }}
+    input[type=text], input[type=number] {{ flex: 1; min-width: 200px; padding: 10px 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-family: ui-monospace, monospace; font-size: 13px; }}
+    button, .btn {{ padding: 10px 16px; border: 0; border-radius: 10px; background: #3b82f6; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; text-decoration: none; display: inline-block; }}
+    button:hover, .btn:hover {{ background: #2563eb; }}
+    .btn-secondary {{ background: #334155; }}
+    .btn-secondary:hover {{ background: #475569; }}
+    .btn-danger {{ background: #ef4444; padding: 6px 12px; font-size: 12px; }}
+    .btn-danger:hover {{ background: #dc2626; }}
+    .steps {{ margin: 12px 0 0; padding-left: 20px; color: #cbd5e1; font-size: 14px; line-height: 1.7; }}
+    .app-item {{ background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 14px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
+    .pill-run {{ color: #4ade80; font-weight: 600; font-size: 12px; }}
+    .pill-stop {{ color: #f87171; font-weight: 600; font-size: 12px; }}
+    pre {{ background: #020617; border: 1px solid #334155; border-radius: 10px; padding: 12px; overflow: auto; max-height: 260px; font-size: 12px; color: #cbd5e1; }}
+    img.preview {{ width: 100%; border-radius: 12px; border: 1px solid #334155; margin-top: 10px; }}
+    .toast {{ color: #4ade80; font-size: 13px; margin-left: 8px; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>VPS Coding MCP · Control Panel</h1>
+        <p style="margin:4px 0 0;">Platform: <strong>{html.escape(platform.platform())}</strong></p>
+      </div>
+      <div class="badge">● Server Active</div>
+    </div>
+
+    <div class="card">
+      <h2>1. Connect to Gemini (Copy-Paste URL)</h2>
+      <p>Your ready-to-use Gemini Custom Connector URL is generated automatically below:</p>
+      <div class="row">
+        <input id="mcpUrl" type="text" readonly>
+        <button onclick="copyUrl()">Copy URL</button>
+        <a class="btn btn-secondary" href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener">Open Gemini Connectors ↗</a>
+      </div>
+      <span id="copyMsg" class="toast"></span>
+      <ol class="steps">
+        <li>Click <strong>Copy URL</strong> above (make sure you opened this dashboard via your <code>https://</code> Instabox or Cloudflare Tunnel link).</li>
+        <li>Click <strong>Open Gemini Connectors</strong> → click <strong>+ Custom</strong>.</li>
+        <li>Paste the URL → click <strong>Next</strong> → click <strong>Connect</strong>.</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2>2. Workspace Settings (No .env editing needed)</h2>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:140px;">Workspace Folder</label>
+        <input id="wsInput" type="text" value="{safe_ws}">
+      </div>
+      <div class="row" style="margin-bottom:14px;">
+        <label style="width:140px;">Command Timeout (s)</label>
+        <input id="timeoutInput" type="number" value="{CMD_TIMEOUT_SECONDS}" min="5" max="300">
+      </div>
+      <button onclick="saveSettings()">Save Settings</button>
+      <span id="saveMsg" class="toast"></span>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0;">3. Running Apps & Dev Servers</h2>
+        <button class="btn-secondary" onclick="location.reload()">Refresh</button>
+      </div>
+      <div id="appsList"></div>
+      <pre id="logsBox" style="display:none;"></pre>
+    </div>
+
+    <div class="card">
+      <h2>4. Latest Live Preview Screenshot</h2>
+      <p>Whenever Gemini calls <code>preview_page</code>, the latest screenshot appears here too.</p>
+      {f'<img class="preview" src="/api/{safe_token}/preview/latest?t={int(time.time())}" alt="Latest preview">' if has_preview else '<p style="color:#64748b;">No preview captured yet. Ask Gemini: <em>"Start my app and take a preview screenshot."</em></p>'}
+    </div>
+  </div>
+
+  <script>
+    const TOKEN = {json.dumps(token)};
+    const APPS = {apps_json};
+    document.getElementById("mcpUrl").value = window.location.origin + "/mcp/" + TOKEN;
+
+    function copyUrl() {{
+      const el = document.getElementById("mcpUrl");
+      el.select();
+      navigator.clipboard.writeText(el.value);
+      document.getElementById("copyMsg").textContent = "Copied! Now paste it in Gemini Connectors.";
+    }}
+
+    async function saveSettings() {{
+      const res = await fetch("/api/" + encodeURIComponent(TOKEN) + "/settings", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{
+          workspace_dir: document.getElementById("wsInput").value.trim(),
+          cmd_timeout_seconds: Number(document.getElementById("timeoutInput").value)
+        }})
+      }});
+      const data = await res.json();
+      const msg = document.getElementById("saveMsg");
+      msg.style.color = res.ok ? "#4ade80" : "#f87171";
+      msg.textContent = data.message || data.error || "Saved.";
+    }}
+
+    async function stopApp(name) {{
+      await fetch("/api/" + encodeURIComponent(TOKEN) + "/apps/" + encodeURIComponent(name) + "/stop", {{ method: "POST" }});
+      location.reload();
+    }}
+
+    async function viewLogs(name) {{
+      const res = await fetch("/api/" + encodeURIComponent(TOKEN) + "/apps/" + encodeURIComponent(name) + "/logs");
+      const data = await res.json();
+      const box = document.getElementById("logsBox");
+      box.style.display = "block";
+      box.textContent = data.logs || "No logs available.";
+    }}
+
+    const listEl = document.getElementById("appsList");
+    if (!APPS.length) {{
+      listEl.innerHTML = '<p style="color:#64748b;">No background apps started yet. Ask Gemini to start a dev server with <code>start_app</code>.</p>';
+    }} else {{
+      listEl.innerHTML = APPS.map(a => `
+        <div class="app-item">
+          <div>
+            <strong>${{a.name}}</strong>
+            <span class="${{a.running ? 'pill-run' : 'pill-stop'}}"> · ${{a.running ? 'Running' : 'Exited'}}</span>
+            <div style="font-size:12px;color:#94a3b8;margin-top:4px;">PID: ${{a.pid}} ${{a.port ? '· Port: ' + a.port : ''}} · <code>${{a.command}}</code></div>
+          </div>
+          <div class="row">
+            <button class="btn-secondary" style="padding:6px 12px;font-size:12px;" onclick="viewLogs('${{a.name}}')">Logs</button>
+            ${{a.running ? `<button class="btn-danger" onclick="stopApp('${{a.name}}')">Stop</button>` : ''}}
+          </div>
+        </div>
+      `).join("");
+    }}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(page)
+
+
+@mcp.custom_route("/api/{token}/settings", methods=["POST"])
+async def update_settings_api(request: Request) -> JSONResponse:
+    """Update WORKSPACE_DIR and CMD_TIMEOUT_SECONDS from the Control Panel."""
+    global WORKSPACE_DIR, CMD_TIMEOUT_SECONDS
+
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+
+    body = await request.json()
+    new_ws_raw = str(body.get("workspace_dir", "")).strip()
+    new_timeout = int(body.get("cmd_timeout_seconds", CMD_TIMEOUT_SECONDS))
+
+    if not new_ws_raw:
+        return JSONResponse({"error": "Workspace folder cannot be empty."}, status_code=400)
+
+    new_ws = Path(new_ws_raw).expanduser().resolve()
+    if not new_ws.exists() or not new_ws.is_dir():
+        return JSONResponse({"error": f"Folder does not exist: {new_ws}"}, status_code=400)
+
+    new_timeout = max(5, min(new_timeout, 300))
+    WORKSPACE_DIR = new_ws
+    CMD_TIMEOUT_SECONDS = new_timeout
+    _save_env_values(
+        {
+            "WORKSPACE_DIR": str(WORKSPACE_DIR),
+            "CMD_TIMEOUT_SECONDS": str(CMD_TIMEOUT_SECONDS),
+        }
+    )
+    return JSONResponse(
+        {
+            "status": "ok",
+            "message": f"Saved! Workspace is now {WORKSPACE_DIR}",
+            "workspace_dir": str(WORKSPACE_DIR),
+            "cmd_timeout_seconds": CMD_TIMEOUT_SECONDS,
+        }
+    )
+
+
+@mcp.custom_route("/api/{token}/apps/{name}/stop", methods=["POST"])
+async def stop_app_api(request: Request) -> JSONResponse:
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    name = request.path_params.get("name", "")
+    return JSONResponse(stop_app(name))
+
+
+@mcp.custom_route("/api/{token}/apps/{name}/logs", methods=["GET"])
+async def app_logs_api(request: Request) -> JSONResponse:
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    name = request.path_params.get("name", "")
+    return JSONResponse({"logs": get_app_logs(name, tail_lines=120)})
+
+
+@mcp.custom_route("/api/{token}/preview/latest", methods=["GET"])
+async def latest_preview_api(request: Request) -> FileResponse | JSONResponse:
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    preview_file = PREVIEWS_DIR / "latest_preview.png"
+    if not preview_file.exists():
+        return JSONResponse({"error": "No preview available yet."}, status_code=404)
+    return FileResponse(preview_file, media_type="image/png")
 
 
 # ============================================================================
@@ -491,7 +804,6 @@ def start_app(
     )
     MANAGED_APPS[safe_name] = app
 
-    # Give the process a brief moment to catch immediate startup crashes
     time.sleep(0.5)
     result = app.to_dict()
     if not app.is_running():
@@ -746,7 +1058,7 @@ async def interact_and_preview(
         finally:
             await browser.close()
 
-    (PREVIEWS_DIR / "latest_interaction.png").write_bytes(png_bytes)
+    (PREVIEWS_DIR / "latest_preview.png").write_bytes(png_bytes)
     return Image(data=png_bytes, format="png")
 
 
@@ -781,15 +1093,20 @@ async def fetch_http(
 def main() -> None:
     if not MCP_SECRET_TOKEN or MCP_SECRET_TOKEN == "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN":
         raise RuntimeError(
-            "MCP_SECRET_TOKEN is not set! Run ./setup.sh (Linux/macOS) or "
-            "powershell -ExecutionPolicy Bypass -File setup.ps1 (Windows), "
-            "or set a strong random MCP_SECRET_TOKEN in .env before starting."
+            "MCP_SECRET_TOKEN is not set! Run ./start.sh (Linux/macOS) or double-click "
+            "start.bat (Windows) to auto-configure .env before starting."
         )
 
     mcp_path = f"/mcp/{MCP_SECRET_TOKEN}"
-    print(f"Starting vps-coding-mcp ({platform.system()}) on http://{MCP_HOST}:{MCP_PORT}{mcp_path}")
-    print(f"Workspace root: {WORKSPACE_DIR}")
-    print(f"Health check:   http://{MCP_HOST}:{MCP_PORT}/health")
+    print("")
+    print("============================================================")
+    print(f"  VPS Coding MCP Server ({platform.system()}) is LIVE!")
+    print("============================================================")
+    print(f"  Control Panel: http://127.0.0.1:{MCP_PORT}/dashboard/{MCP_SECRET_TOKEN}")
+    print(f"  MCP Endpoint:  http://127.0.0.1:{MCP_PORT}{mcp_path}")
+    print(f"  Workspace:     {WORKSPACE_DIR}")
+    print("============================================================")
+    print("")
 
     mcp.run(
         transport="http",
