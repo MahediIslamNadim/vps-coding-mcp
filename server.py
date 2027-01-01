@@ -1,10 +1,11 @@
 """
-VPS & Local Coding MCP Server (Cross-Platform + Beginner-Friendly Web Dashboard)
---------------------------------------------------------------------------------
-A full coding-agent Model Context Protocol (MCP) server built with FastMCP
-and Playwright for remote coding, background app management, live headless
-browser screenshot previews, console/network error inspection, interactive
-UI testing, and a built-in Web Control Panel on Linux, macOS, and Windows.
+VPS & Local Coding MCP Server
+(Cross-Platform + Web Control Panel + Live Visual Preview + 3D Motion Graphics Studio)
+--------------------------------------------------------------------------------------
+A full coding-agent Model Context Protocol (MCP) server built with FastMCP,
+Playwright (WebGL/Chromium), and FFmpeg for remote coding, background app
+management, live browser previews, and deterministic 3D motion-graphic video
+rendering on Linux, macOS, and Windows.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +52,13 @@ LOGS_DIR = APP_ROOT / ".mcp_logs"
 PREVIEWS_DIR = APP_ROOT / ".mcp_previews"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+
+WEBGL_LAUNCH_ARGS = [
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-webgl",
+    "--ignore-gpu-blocklist",
+]
 
 SKIP_DIRS = {
     ".git",
@@ -112,12 +121,12 @@ MANAGED_APPS: dict[str, ManagedApp] = {}
 mcp = FastMCP(
     name="vps-coding-mcp",
     instructions=(
-        "Full cross-platform remote coding agent server (Linux, macOS, Windows). "
-        "Workflow: inspect code (list_directory, search_files, read_file), "
-        "edit code (edit_file, write_file), launch dev servers (start_app, wait_for_port, get_app_logs), "
-        "and visually verify the live running app using preview_page (returns a rendered screenshot), "
-        "inspect_page (console errors, failed network requests, DOM summary), and interact_and_preview "
-        "(click/fill/test UI flows and see updated screenshots)."
+        "Full cross-platform remote coding and 3D motion-graphics agent server (Linux, macOS, Windows). "
+        "Coding workflow: list_directory, search_files, read_file, edit_file, write_file, start_app, "
+        "wait_for_port, get_app_logs, preview_page, inspect_page, interact_and_preview. "
+        "3D Motion Graphics workflow: create_3d_scene_template (or write a custom Three.js HTML scene "
+        "defining window.renderFrame(frame, totalFrames, timeSec)), visually inspect keyframes with "
+        "preview_3d_frame, then render smooth MP4 video with render_3d_video (optionally with audio)."
     ),
 )
 
@@ -206,6 +215,7 @@ async def health_check(_request: Request) -> JSONResponse:
             "platform": platform.system(),
             "workspace": str(WORKSPACE_DIR),
             "running_apps": sum(1 for app in MANAGED_APPS.values() if app.is_running()),
+            "has_ffmpeg": shutil.which("ffmpeg") is not None,
         }
     )
 
@@ -236,7 +246,7 @@ async def landing_page(_request: Request) -> HTMLResponse:
   <div class="card">
     <div class="badge">● Online · {html.escape(platform.system())}</div>
     <h1>VPS Coding MCP Server</h1>
-    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and view live previews.</p>
+    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and preview 3D motion graphic videos.</p>
     <form onsubmit="event.preventDefault(); const t=document.getElementById('tok').value.trim(); if(t) location.href='/dashboard/'+encodeURIComponent(t);">
       <input id="tok" type="password" placeholder="Paste MCP_SECRET_TOKEN here..." required>
       <button type="submit">Open Control Panel</button>
@@ -263,8 +273,22 @@ async def dashboard_page(request: Request) -> HTMLResponse:
 
     apps_json = json.dumps([a.to_dict() for a in MANAGED_APPS.values()])
     has_preview = (PREVIEWS_DIR / "latest_preview.png").exists()
+    has_video = (PREVIEWS_DIR / "latest_video.mp4").exists()
     safe_ws = html.escape(str(WORKSPACE_DIR))
     safe_token = html.escape(token)
+    ts = int(time.time())
+
+    preview_html = (
+        f'<img class="preview" src="/api/{safe_token}/preview/latest?t={ts}" alt="Latest preview">'
+        if has_preview
+        else '<p style="color:#64748b;">No preview captured yet. Ask Gemini: <em>"Start my app and take a preview screenshot."</em></p>'
+    )
+    video_html = (
+        f'<video class="preview" controls src="/api/{safe_token}/video/latest?t={ts}"></video>'
+        f'<div style="margin-top:10px;"><a class="btn btn-secondary" download="3d_motion_graphic.mp4" href="/api/{safe_token}/video/latest?t={ts}">Download Latest MP4</a></div>'
+        if has_video
+        else '<p style="color:#64748b;">No 3D motion graphic video rendered yet. Ask Gemini: <em>"Create a 5-second 3D motion graphic intro video."</em></p>'
+    )
 
     page = f"""<!doctype html>
 <html lang="en">
@@ -295,7 +319,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     .pill-run {{ color: #4ade80; font-weight: 600; font-size: 12px; }}
     .pill-stop {{ color: #f87171; font-weight: 600; font-size: 12px; }}
     pre {{ background: #020617; border: 1px solid #334155; border-radius: 10px; padding: 12px; overflow: auto; max-height: 260px; font-size: 12px; color: #cbd5e1; }}
-    img.preview {{ width: 100%; border-radius: 12px; border: 1px solid #334155; margin-top: 10px; }}
+    img.preview, video.preview {{ width: 100%; border-radius: 12px; border: 1px solid #334155; margin-top: 10px; background: #020617; }}
     .toast {{ color: #4ade80; font-size: 13px; margin-left: 8px; }}
   </style>
 </head>
@@ -349,9 +373,15 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     </div>
 
     <div class="card">
-      <h2>4. Latest Live Preview Screenshot</h2>
-      <p>Whenever Gemini calls <code>preview_page</code>, the latest screenshot appears here too.</p>
-      {f'<img class="preview" src="/api/{safe_token}/preview/latest?t={int(time.time())}" alt="Latest preview">' if has_preview else '<p style="color:#64748b;">No preview captured yet. Ask Gemini: <em>"Start my app and take a preview screenshot."</em></p>'}
+      <h2>4. Latest 3D Motion Graphic Video</h2>
+      <p>Rendered with Three.js + Playwright WebGL + FFmpeg via <code>render_3d_video</code>.</p>
+      {video_html}
+    </div>
+
+    <div class="card">
+      <h2>5. Latest Live Preview Screenshot</h2>
+      <p>Whenever Gemini calls <code>preview_page</code> or <code>preview_3d_frame</code>, the latest screenshot appears here too.</p>
+      {preview_html}
     </div>
   </div>
 
@@ -485,6 +515,17 @@ async def latest_preview_api(request: Request) -> FileResponse | JSONResponse:
     if not preview_file.exists():
         return JSONResponse({"error": "No preview available yet."}, status_code=404)
     return FileResponse(preview_file, media_type="image/png")
+
+
+@mcp.custom_route("/api/{token}/video/latest", methods=["GET"])
+async def latest_video_api(request: Request) -> FileResponse | JSONResponse:
+    token = request.path_params.get("token", "")
+    if not _is_valid_token(token):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    video_file = PREVIEWS_DIR / "latest_video.mp4"
+    if not video_file.exists():
+        return JSONResponse({"error": "No rendered video available yet."}, status_code=404)
+    return FileResponse(video_file, media_type="video/mp4")
 
 
 # ============================================================================
@@ -699,7 +740,7 @@ def git_status(path: str = ".") -> str:
 
 @mcp.tool()
 def system_info() -> dict[str, Any]:
-    """Return host system metrics (OS, disk usage, Python/Node/Playwright availability)."""
+    """Return host system metrics (OS, disk usage, Python/Node/Playwright/FFmpeg availability)."""
     disk = shutil.disk_usage(WORKSPACE_DIR)
     try:
         import playwright  # noqa: F401
@@ -719,6 +760,7 @@ def system_info() -> dict[str, Any]:
         "has_node": shutil.which("node") is not None,
         "has_npm": shutil.which("npm") is not None,
         "has_playwright": has_playwright,
+        "has_ffmpeg": shutil.which("ffmpeg") is not None,
         "managed_apps_running": sum(1 for a in MANAGED_APPS.values() if a.is_running()),
     }
 
@@ -891,7 +933,7 @@ async def preview_page(
     wait_ms = max(0, min(wait_ms, 15000))
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=True, args=WEBGL_LAUNCH_ARGS)
         try:
             page = await browser.new_page(
                 viewport={"width": viewport_width, "height": viewport_height}
@@ -935,7 +977,7 @@ async def inspect_page(
     failed_requests: list[dict[str, Any]] = []
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=True, args=WEBGL_LAUNCH_ARGS)
         try:
             page = await browser.new_page(
                 viewport={"width": viewport_width, "height": viewport_height}
@@ -1023,7 +1065,7 @@ async def interact_and_preview(
         raise ValueError("actions_json must be a JSON array of action objects.")
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(headless=True, args=WEBGL_LAUNCH_ARGS)
         try:
             page = await browser.new_page(
                 viewport={"width": viewport_width, "height": viewport_height}
@@ -1090,6 +1132,351 @@ async def fetch_http(
         }
 
 
+# ============================================================================
+# 4. 3D Motion Graphics Video Studio (Three.js + Playwright WebGL + FFmpeg)
+# ============================================================================
+
+
+@mcp.tool()
+def create_3d_scene_template(
+    output_path: str = "scenes/demo_3d.html",
+    title: str = "3D Motion Graphics",
+    subtitle: str = "Rendered with Three.js + VPS Coding MCP",
+    accent_color: str = "#38bdf8",
+    bg_color: str = "#070b1a",
+) -> str:
+    """
+    Generate a ready-to-render Three.js 3D motion graphics HTML scene with a
+    deterministic window.renderFrame(frame, totalFrames, timeSec) hook.
+    Customize the HTML file, preview keyframes with preview_3d_frame, then export MP4 with render_3d_video.
+    """
+    target = _resolve_safe_path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    safe_title = html.escape(title)
+    safe_subtitle = html.escape(subtitle)
+    safe_accent = html.escape(accent_color)
+    safe_bg = html.escape(bg_color)
+
+    template = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{safe_title}</title>
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    html, body {{ width: 100%; height: 100%; overflow: hidden; background: {safe_bg}; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }}
+    canvas {{ display: block; width: 100%; height: 100%; }}
+    .overlay {{
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: flex-end; padding-bottom: 10%;
+      pointer-events: none; text-align: center;
+    }}
+    .title {{
+      font-size: clamp(32px, 5vw, 76px); font-weight: 800; letter-spacing: -0.02em;
+      color: #f8fafc; text-shadow: 0 8px 32px rgba(0,0,0,0.65);
+      opacity: 0; transform: translateY(28px);
+    }}
+    .subtitle {{
+      margin-top: 12px; font-size: clamp(16px, 2vw, 28px); font-weight: 500;
+      color: {safe_accent}; text-shadow: 0 4px 18px rgba(0,0,0,0.6);
+      opacity: 0; transform: translateY(20px);
+    }}
+  </style>
+</head>
+<body>
+  <div class="overlay">
+    <div id="title" class="title">{safe_title}</div>
+    <div id="subtitle" class="subtitle">{safe_subtitle}</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js"></script>
+  <script>
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2("{safe_bg}", 0.08);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 1.2, 6.5);
+
+    const renderer = new THREE.WebGLRenderer({{ antialias: true, preserveDrawingBuffer: true }});
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(1);
+    renderer.setClearColor("{safe_bg}", 1);
+    document.body.appendChild(renderer.domElement);
+
+    // Lighting
+    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    scene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    keyLight.position.set(5, 8, 6);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.PointLight("{safe_accent}", 5.0, 25);
+    rimLight.position.set(-4, 2, -2);
+    scene.add(rimLight);
+
+    // Hero 3D centerpiece (TorusKnot + Orbiting Crystals)
+    const heroGroup = new THREE.Group();
+    const knotGeo = new THREE.TorusKnotGeometry(1.1, 0.34, 180, 28);
+    const knotMat = new THREE.MeshStandardMaterial({{
+      color: "{safe_accent}",
+      metalness: 0.55,
+      roughness: 0.2,
+      emissive: "{safe_accent}",
+      emissiveIntensity: 0.18
+    }});
+    const heroMesh = new THREE.Mesh(knotGeo, knotMat);
+    heroGroup.add(heroMesh);
+
+    const ringGeo = new THREE.TorusGeometry(2.2, 0.035, 16, 100);
+    const ringMat = new THREE.MeshStandardMaterial({{ color: 0xe2e8f0, metalness: 0.8, roughness: 0.15 }});
+    const ring1 = new THREE.Mesh(ringGeo, ringMat);
+    const ring2 = new THREE.Mesh(ringGeo, ringMat);
+    ring1.rotation.x = Math.PI / 3;
+    ring2.rotation.y = Math.PI / 3;
+    heroGroup.add(ring1, ring2);
+    scene.add(heroGroup);
+
+    // Floating 3D starfield / particles
+    const particleCount = 240;
+    const positions = new Float32Array(particleCount * 3);
+    for (let i = 0; i < particleCount; i++) {{
+      const angle = (i / particleCount) * Math.PI * 12;
+      const radius = 3.2 + (i % 7) * 0.65;
+      positions[i * 3] = Math.cos(angle) * radius;
+      positions[i * 3 + 1] = ((i % 19) - 9) * 0.45;
+      positions[i * 3 + 2] = Math.sin(angle) * radius - 2.0;
+    }}
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const pMat = new THREE.PointsMaterial({{ color: "{safe_accent}", size: 0.06, transparent: true, opacity: 0.85 }});
+    const particles = new THREE.Points(pGeo, pMat);
+    scene.add(particles);
+
+    const titleEl = document.getElementById("title");
+    const subEl = document.getElementById("subtitle");
+
+    function easeOutCubic(x) {{
+      return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+    }}
+
+    // Deterministic frame renderer called by Playwright for zero-drop 3D video export
+    window.renderFrame = function(frame, totalFrames, t) {{
+      const p = totalFrames > 1 ? frame / (totalFrames - 1) : 0;
+
+      heroMesh.rotation.x = t * 0.65;
+      heroMesh.rotation.y = t * 0.95;
+      ring1.rotation.z = t * 0.5;
+      ring2.rotation.x = -t * 0.4;
+      heroGroup.position.y = Math.sin(t * 1.8) * 0.18 + 0.35;
+
+      particles.rotation.y = t * 0.18;
+
+      // Smooth cinematic camera orbit
+      camera.position.x = Math.sin(p * Math.PI * 2 * 0.35) * 1.4;
+      camera.position.z = 6.8 - Math.sin(p * Math.PI) * 1.1;
+      camera.lookAt(0, 0.25, 0);
+
+      // Kinetic title reveal
+      const titleProg = easeOutCubic((t - 0.3) / 0.9);
+      const subProg = easeOutCubic((t - 0.7) / 0.9);
+      titleEl.style.opacity = titleProg.toFixed(3);
+      titleEl.style.transform = `translateY(${{(1 - titleProg) * 28}}px)`;
+      subEl.style.opacity = subProg.toFixed(3);
+      subEl.style.transform = `translateY(${{(1 - subProg) * 20}}px)`;
+
+      renderer.render(scene, camera);
+    }};
+
+    // Render frame 0 immediately for browser previews
+    window.renderFrame(0, 150, 0);
+  </script>
+</body>
+</html>
+"""
+    target.write_text(template, encoding="utf-8")
+    return f"Created 3D motion graphics scene template at {target}"
+
+
+@mcp.tool()
+async def preview_3d_frame(
+    html_path: str,
+    time_sec: float = 1.5,
+    duration_sec: float = 5.0,
+    fps: int = 30,
+    width: int = 1280,
+    height: int = 720,
+) -> Image:
+    """
+    Render a single frame of a 3D motion graphics HTML scene (Three.js / WebGL / Canvas)
+    at an exact timestamp (time_sec) and return a PNG Image so Gemini can visually inspect
+    lighting, framing, 3D geometry, and text before rendering the full MP4 video.
+    Use width=1080, height=1920 for vertical Shorts/Reels/TikTok, or 1920x1080 / 1280x720 for landscape.
+    """
+    from playwright.async_api import async_playwright
+
+    scene_file = _resolve_safe_path(html_path)
+    if not scene_file.is_file():
+        raise ValueError(f"Scene HTML file not found: {scene_file}")
+
+    width = max(320, min(width, 3840))
+    height = max(320, min(height, 3840))
+    fps = max(1, min(fps, 60))
+    total_frames = max(1, int(round(duration_sec * fps)))
+    frame_idx = max(0, min(total_frames - 1, int(round(time_sec * fps))))
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True, args=WEBGL_LAUNCH_ARGS)
+        try:
+            page = await browser.new_page(viewport={"width": width, "height": height})
+            await page.goto(scene_file.as_uri(), wait_until="networkidle", timeout=30000)
+            await page.evaluate(
+                "([f, total, t]) => { if (typeof window.renderFrame === 'function') window.renderFrame(f, total, t); }",
+                [frame_idx, total_frames, float(time_sec)],
+            )
+            await page.wait_for_timeout(100)
+            png_bytes = await page.screenshot(type="png")
+        finally:
+            await browser.close()
+
+    (PREVIEWS_DIR / "latest_preview.png").write_bytes(png_bytes)
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+async def render_3d_video(
+    html_path: str,
+    output_mp4_path: str = "videos/output_3d.mp4",
+    duration_sec: float = 5.0,
+    fps: int = 30,
+    width: int = 1280,
+    height: int = 720,
+    audio_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    Render a smooth, deterministic 3D motion graphics MP4 video from a Three.js / WebGL HTML scene
+    using Playwright headless Chromium + FFmpeg (H.264, yuv420p).
+
+    - html_path: Path to an HTML scene inside WORKSPACE_DIR defining window.renderFrame(frame, totalFrames, timeSec).
+    - output_mp4_path: Output MP4 path inside WORKSPACE_DIR.
+    - duration_sec: Video length in seconds (0.5 to 60).
+    - fps: Frames per second (10 to 60, default 30).
+    - width / height: e.g. 1280x720 or 1920x1080 (landscape), 1080x1920 (vertical Shorts/Reels).
+    - audio_path: Optional path to a WAV/MP3 voiceover or soundtrack file inside WORKSPACE_DIR.
+    """
+    from playwright.async_api import async_playwright
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        hint = (
+            "winget install Gyan.FFmpeg"
+            if IS_WINDOWS
+            else "sudo apt-get update && sudo apt-get install -y ffmpeg"
+        )
+        return {
+            "error": f"ffmpeg is not installed on this machine. Install it first: {hint}"
+        }
+
+    scene_file = _resolve_safe_path(html_path)
+    if not scene_file.is_file():
+        return {"error": f"Scene HTML file not found: {scene_file}"}
+
+    out_mp4 = _resolve_safe_path(output_mp4_path)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    audio_file: Path | None = None
+    if audio_path:
+        audio_file = _resolve_safe_path(audio_path)
+        if not audio_file.is_file():
+            return {"error": f"Audio file not found: {audio_file}"}
+
+    duration_sec = max(0.5, min(duration_sec, 60.0))
+    fps = max(10, min(fps, 60))
+    width = max(320, min(width, 2560))
+    height = max(320, min(height, 2560))
+    # H.264 yuv420p requires even dimensions
+    width -= width % 2
+    height -= height % 2
+
+    total_frames = max(1, int(round(duration_sec * fps)))
+    start_ts = time.time()
+
+    with tempfile.TemporaryDirectory(prefix="mcp_3d_frames_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=WEBGL_LAUNCH_ARGS)
+            try:
+                page = await browser.new_page(viewport={"width": width, "height": height})
+                await page.goto(scene_file.as_uri(), wait_until="networkidle", timeout=30000)
+
+                for i in range(total_frames):
+                    t = i / fps
+                    await page.evaluate(
+                        "([f, total, sec]) => { if (typeof window.renderFrame === 'function') window.renderFrame(f, total, sec); }",
+                        [i, total_frames, t],
+                    )
+                    frame_file = tmp_path / f"frame_{i:06d}.png"
+                    await page.screenshot(path=str(frame_file), type="png")
+            finally:
+                await browser.close()
+
+        # Encode frames to MP4 with FFmpeg
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            str(fps),
+            "-i",
+            str(tmp_path / "frame_%06d.png"),
+        ]
+        if audio_file:
+            cmd.extend(["-i", str(audio_file), "-c:a", "aac", "-b:a", "192k", "-shortest"])
+
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                "18",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ]
+        )
+
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+        if proc.returncode != 0:
+            return {
+                "error": "FFmpeg encoding failed.",
+                "stderr": _truncate(proc.stderr, 4000),
+            }
+
+    # Copy to latest_video.mp4 so the owner can watch/download it in the Web Control Panel
+    shutil.copy2(out_mp4, PREVIEWS_DIR / "latest_video.mp4")
+
+    return {
+        "status": "rendered",
+        "output_mp4": str(out_mp4),
+        "size_mb": round(out_mp4.stat().st_size / (1024 * 1024), 2),
+        "resolution": f"{width}x{height}",
+        "fps": fps,
+        "duration_sec": duration_sec,
+        "total_frames": total_frames,
+        "render_time_sec": round(time.time() - start_ts, 2),
+        "has_audio": audio_file is not None,
+    }
+
+
 def main() -> None:
     if not MCP_SECRET_TOKEN or MCP_SECRET_TOKEN == "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN":
         raise RuntimeError(
@@ -1100,7 +1487,7 @@ def main() -> None:
     mcp_path = f"/mcp/{MCP_SECRET_TOKEN}"
     print("")
     print("============================================================")
-    print(f"  VPS Coding MCP Server ({platform.system()}) is LIVE!")
+    print(f"  VPS Coding & 3D Studio MCP Server ({platform.system()}) is LIVE!")
     print("============================================================")
     print(f"  Control Panel: http://127.0.0.1:{MCP_PORT}/dashboard/{MCP_SECRET_TOKEN}")
     print(f"  MCP Endpoint:  http://127.0.0.1:{MCP_PORT}{mcp_path}")

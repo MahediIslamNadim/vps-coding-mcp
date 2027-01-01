@@ -4,11 +4,22 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$APP_DIR"
 
-echo "==> Setting up VPS Coding MCP Server in $APP_DIR"
+echo "==> Setting up VPS Coding & 3D Motion Graphics MCP Server in $APP_DIR"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "Error: python3 is required (Python 3.10+)."
   exit 1
+fi
+
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "==> FFmpeg not found. Attempting to install ffmpeg (needed for 3D MP4 video rendering)..."
+  if command -v sudo >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y ffmpeg || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    apt-get update && apt-get install -y ffmpeg || true
+  else
+    echo "Warning: Please install ffmpeg manually to enable 3D MP4 video rendering."
+  fi
 fi
 
 if [ ! -d ".venv" ]; then
@@ -20,7 +31,7 @@ echo "==> Installing Python packages..."
 .venv/bin/pip install --upgrade pip >/dev/null
 .venv/bin/pip install -r requirements.txt
 
-echo "==> Installing Playwright Chromium (for live UI preview screenshots)..."
+echo "==> Installing Playwright Chromium (for live UI previews & 3D WebGL video rendering)..."
 .venv/bin/playwright install chromium
 if command -v sudo >/dev/null 2>&1; then
   sudo .venv/bin/playwright install-deps chromium || true

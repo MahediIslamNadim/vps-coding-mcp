@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $AppDir
 
-Write-Host "==> Setting up VPS Coding MCP Server on Windows..." -ForegroundColor Cyan
+Write-Host "==> Setting up VPS Coding & 3D Motion Graphics MCP Server on Windows..." -ForegroundColor Cyan
 
 $PythonCmd = $null
 if (Get-Command python -ErrorAction SilentlyContinue) {
@@ -13,6 +13,11 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 } else {
     Write-Error "Python 3.10+ is required. Download it from https://www.python.org/downloads/ and check 'Add Python to PATH'."
     exit 1
+}
+
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    Write-Host "==> Note: ffmpeg not found in PATH. For 3D MP4 video rendering, install it via:" -ForegroundColor Yellow
+    Write-Host "    winget install Gyan.FFmpeg" -ForegroundColor Yellow
 }
 
 if (-not (Test-Path ".venv")) {
@@ -28,7 +33,7 @@ Write-Host "==> Installing Python packages..."
 & $VenvPython -m pip install --upgrade pip | Out-Null
 & $VenvPip install -r requirements.txt
 
-Write-Host "==> Installing Playwright Chromium (for live UI preview screenshots)..."
+Write-Host "==> Installing Playwright Chromium (for live UI previews & 3D WebGL video rendering)..."
 & $VenvPlaywright install chromium
 
 if (-not (Test-Path ".env")) {
