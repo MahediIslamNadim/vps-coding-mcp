@@ -16,9 +16,17 @@ if [ ! -d ".venv" ]; then
   python3 -m venv .venv
 fi
 
-echo "==> Installing dependencies..."
+echo "==> Installing Python dependencies..."
 .venv/bin/pip install --upgrade pip >/dev/null
 .venv/bin/pip install -r requirements.txt
+
+echo "==> Installing Playwright headless Chromium for live UI previews..."
+.venv/bin/playwright install chromium
+if command -v sudo >/dev/null 2>&1; then
+  sudo .venv/bin/playwright install-deps chromium || true
+else
+  .venv/bin/playwright install-deps chromium || true
+fi
 
 if [ ! -f ".env" ]; then
   TOKEN="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -44,7 +52,7 @@ set +a
 
 echo ""
 echo "============================================================"
-echo "Setup complete!"
+echo "Setup complete! (Includes Playwright Live Visual Preview)"
 echo "============================================================"
 echo "1) Run the server now:"
 echo "   cd $APP_DIR && .venv/bin/python server.py"

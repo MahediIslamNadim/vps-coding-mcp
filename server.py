@@ -1,24 +1,33 @@
 """
-VPS Coding MCP Server (Streamable HTTP)
----------------------------------------
-A lightweight, workspace-scoped Model Context Protocol (MCP) server built with
-FastMCP for remote coding, file editing, search, and shell automation on an
-Ubuntu / Instabox VPS via Gemini Custom Connectors.
+VPS Coding MCP Server (Streamable HTTP + Live Visual Preview)
+-------------------------------------------------------------
+A full coding-agent Model Context Protocol (MCP) server built with FastMCP
+and Playwright for remote coding, background app management, live headless
+browser screenshot previews, console/network error inspection, and interactive
+UI testing on an Ubuntu / Linux VPS.
 """
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
+import json
 import os
 import platform
 import re
 import shutil
+import signal
+import socket
 import subprocess
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.utilities.types import Image
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -31,6 +40,12 @@ WORKSPACE_DIR = Path(os.getenv("WORKSPACE_DIR", os.path.expanduser("~"))).resolv
 CMD_TIMEOUT_SECONDS = int(os.getenv("CMD_TIMEOUT_SECONDS", "60"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "20000"))
 
+APP_ROOT = Path(__file__).resolve().parent
+LOGS_DIR = APP_ROOT / ".mcp_logs"
+PREVIEWS_DIR = APP_ROOT / ".mcp_previews"
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
+PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+
 SKIP_DIRS = {
     ".git",
     "node_modules",
@@ -42,6 +57,8 @@ SKIP_DIRS = {
     "dist",
     "build",
     ".next",
+    ".mcp_logs",
+    ".mcp_previews",
 }
 
 BLOCKED_COMMAND_PATTERNS = [
@@ -54,12 +71,45 @@ BLOCKED_COMMAND_PATTERNS = [
     r"\breboot\b",
 ]
 
+
+@dataclass
+class ManagedApp:
+    name: str
+    command: str
+    cwd: str
+    port: int | None
+    process: subprocess.Popen[str]
+    log_path: Path
+    started_at: float = field(default_factory=time.time)
+
+    def is_running(self) -> bool:
+        return self.process.poll() is None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "pid": self.process.pid,
+            "running": self.is_running(),
+            "exit_code": self.process.poll(),
+            "port": self.port,
+            "cwd": self.cwd,
+            "command": self.command,
+            "log_file": str(self.log_path),
+            "uptime_seconds": round(time.time() - self.started_at, 1),
+        }
+
+
+MANAGED_APPS: dict[str, ManagedApp] = {}
+
 mcp = FastMCP(
     name="vps-coding-mcp",
     instructions=(
-        "Remote VPS coding assistant server. Use list_directory, search_files, "
-        "read_file, edit_file, write_file, git_status, and run_command to inspect "
-        "and build software inside the configured workspace directory."
+        "Full remote VPS coding agent server. "
+        "Workflow: inspect code (list_directory, search_files, read_file), "
+        "edit code (edit_file, write_file), launch dev servers (start_app, wait_for_port, get_app_logs), "
+        "and visually verify the live running app using preview_page (returns a rendered screenshot), "
+        "inspect_page (console errors, failed network requests, DOM summary), and interact_and_preview "
+        "(click/fill/test UI flows and see updated screenshots)."
     ),
 )
 
@@ -91,6 +141,20 @@ def _check_command_safety(command: str) -> None:
             )
 
 
+def _sanitize_name(name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", name.strip())
+    if not cleaned:
+        raise ValueError("App name must contain alphanumeric characters.")
+    return cleaned
+
+
+def _validate_preview_url(url: str) -> str:
+    url = url.strip()
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise ValueError("URL must start with http:// or https://")
+    return url
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health_check(_request: Request) -> JSONResponse:
     """Public health check endpoint (never exposes secret token)."""
@@ -99,8 +163,14 @@ async def health_check(_request: Request) -> JSONResponse:
             "status": "ok",
             "service": "vps-coding-mcp",
             "workspace": str(WORKSPACE_DIR),
+            "running_apps": sum(1 for app in MANAGED_APPS.values() if app.is_running()),
         }
     )
+
+
+# ============================================================================
+# 1. File & Codebase Tools
+# ============================================================================
 
 
 @mcp.tool()
@@ -191,7 +261,11 @@ def edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False
             "or set replace_all=True."
         )
 
-    updated = original.replace(old_text, new_text) if replace_all else original.replace(old_text, new_text, 1)
+    updated = (
+        original.replace(old_text, new_text)
+        if replace_all
+        else original.replace(old_text, new_text, 1)
+    )
     target.write_text(updated, encoding="utf-8")
     replaced = count if replace_all else 1
     return f"Updated {target} ({replaced} occurrence(s) replaced)."
@@ -304,8 +378,14 @@ def git_status(path: str = ".") -> str:
 
 @mcp.tool()
 def system_info() -> dict[str, Any]:
-    """Return basic VPS system metrics (OS, disk usage, Python/Node availability)."""
+    """Return basic VPS system metrics (OS, disk usage, Python/Node/Playwright availability)."""
     disk = shutil.disk_usage(WORKSPACE_DIR)
+    try:
+        import playwright  # noqa: F401
+        has_playwright = True
+    except ImportError:
+        has_playwright = False
+
     return {
         "hostname": platform.node(),
         "os": platform.platform(),
@@ -316,7 +396,348 @@ def system_info() -> dict[str, Any]:
         "has_git": shutil.which("git") is not None,
         "has_node": shutil.which("node") is not None,
         "has_npm": shutil.which("npm") is not None,
+        "has_playwright": has_playwright,
+        "managed_apps_running": sum(1 for a in MANAGED_APPS.values() if a.is_running()),
     }
+
+
+# ============================================================================
+# 2. Background App / Dev Server Manager Tools
+# ============================================================================
+
+
+def _terminate_managed_app(app: ManagedApp) -> None:
+    if not app.is_running():
+        return
+    try:
+        os.killpg(os.getpgid(app.process.pid), signal.SIGTERM)
+        app.process.wait(timeout=5)
+    except Exception:
+        try:
+            os.killpg(os.getpgid(app.process.pid), signal.SIGKILL)
+        except Exception:
+            pass
+
+
+@mcp.tool()
+def start_app(
+    name: str,
+    command: str,
+    cwd: str = ".",
+    port: int | None = None,
+) -> dict[str, Any]:
+    """
+    Start a background application or dev server (e.g. 'npm run dev', 'uvicorn app:app --port 3000').
+    If an app with the same name is already running, it is restarted cleanly.
+    """
+    _check_command_safety(command)
+    safe_name = _sanitize_name(name)
+    work_dir = _resolve_safe_path(cwd)
+    if not work_dir.is_dir():
+        return {"error": f"Not a directory: {work_dir}"}
+
+    if safe_name in MANAGED_APPS:
+        _terminate_managed_app(MANAGED_APPS[safe_name])
+
+    log_path = LOGS_DIR / f"{safe_name}.log"
+    log_file = open(log_path, "w", encoding="utf-8", buffering=1)
+
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        cwd=str(work_dir),
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+    app = ManagedApp(
+        name=safe_name,
+        command=command,
+        cwd=str(work_dir),
+        port=port,
+        process=proc,
+        log_path=log_path,
+    )
+    MANAGED_APPS[safe_name] = app
+
+    # Give the process a brief moment to catch immediate startup crashes
+    time.sleep(0.5)
+    result = app.to_dict()
+    if not app.is_running():
+        result["warning"] = "Process exited immediately. Check get_app_logs for details."
+    return result
+
+
+@mcp.tool()
+def list_apps() -> list[dict[str, Any]]:
+    """List all background applications managed by the MCP server."""
+    return [app.to_dict() for app in MANAGED_APPS.values()]
+
+
+@mcp.tool()
+def get_app_logs(name: str, tail_lines: int = 100) -> str:
+    """Read the latest stdout/stderr log lines of a managed background app."""
+    safe_name = _sanitize_name(name)
+    log_path = LOGS_DIR / f"{safe_name}.log"
+    if not log_path.exists():
+        return f"Error: no log file found for app '{safe_name}'."
+
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    tail_lines = max(1, min(tail_lines, 500))
+    selected = lines[-tail_lines:]
+    status = "unknown"
+    if safe_name in MANAGED_APPS:
+        status = "running" if MANAGED_APPS[safe_name].is_running() else f"exited({MANAGED_APPS[safe_name].process.poll()})"
+    header = f"Logs for '{safe_name}' (status: {status}, showing last {len(selected)} of {len(lines)} lines):"
+    return _truncate(header + "\n" + "\n".join(selected))
+
+
+@mcp.tool()
+def stop_app(name: str) -> dict[str, Any]:
+    """Stop a running background application managed by the MCP server."""
+    safe_name = _sanitize_name(name)
+    app = MANAGED_APPS.get(safe_name)
+    if not app:
+        return {"error": f"No managed app named '{safe_name}'."}
+    _terminate_managed_app(app)
+    return {"status": "stopped", **app.to_dict()}
+
+
+@mcp.tool()
+def wait_for_port(port: int, host: str = "127.0.0.1", timeout: int = 30) -> dict[str, Any]:
+    """Wait until a local TCP port accepts connections (useful after start_app)."""
+    timeout = max(1, min(timeout, 120))
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.0)
+            if sock.connect_ex((host, port)) == 0:
+                return {"ready": True, "host": host, "port": port}
+        time.sleep(0.5)
+    return {"ready": False, "host": host, "port": port, "error": f"Timed out after {timeout}s"}
+
+
+# ============================================================================
+# 3. Live Visual Preview & Headless Browser Inspection Tools (Playwright)
+# ============================================================================
+
+
+@mcp.tool()
+async def preview_page(
+    url: str,
+    viewport_width: int = 1280,
+    viewport_height: int = 800,
+    full_page: bool = False,
+    wait_ms: int = 1500,
+    selector: str | None = None,
+) -> Image:
+    """
+    Open a URL (e.g. 'http://127.0.0.1:3000') in headless Chromium and return a
+    live PNG screenshot directly so the AI coding agent can visually inspect the UI.
+    Use viewport_width=390, viewport_height=844 to preview mobile layouts.
+    """
+    from playwright.async_api import async_playwright
+
+    target_url = _validate_preview_url(url)
+    viewport_width = max(320, min(viewport_width, 2560))
+    viewport_height = max(320, min(viewport_height, 2560))
+    wait_ms = max(0, min(wait_ms, 15000))
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page(
+                viewport={"width": viewport_width, "height": viewport_height}
+            )
+            await page.goto(target_url, wait_until="networkidle", timeout=30000)
+            if wait_ms > 0:
+                await page.wait_for_timeout(wait_ms)
+
+            if selector:
+                locator = page.locator(selector).first
+                png_bytes = await locator.screenshot(type="png")
+            else:
+                png_bytes = await page.screenshot(type="png", full_page=full_page)
+        finally:
+            await browser.close()
+
+    # Save latest preview to disk for reference
+    (PREVIEWS_DIR / "latest_preview.png").write_bytes(png_bytes)
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+async def inspect_page(
+    url: str,
+    viewport_width: int = 1280,
+    viewport_height: int = 800,
+    wait_ms: int = 1500,
+) -> dict[str, Any]:
+    """
+    Open a URL in headless Chromium and collect runtime diagnostics:
+    HTTP status, page title, console errors/warnings, uncaught JS exceptions,
+    failed network requests (4xx/5xx), visible text preview, and interactive elements.
+    """
+    from playwright.async_api import async_playwright
+
+    target_url = _validate_preview_url(url)
+    wait_ms = max(0, min(wait_ms, 15000))
+
+    console_errors: list[str] = []
+    console_warnings: list[str] = []
+    page_errors: list[str] = []
+    failed_requests: list[dict[str, Any]] = []
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page(
+                viewport={"width": viewport_width, "height": viewport_height}
+            )
+
+            page.on(
+                "console",
+                lambda msg: (
+                    console_errors.append(msg.text)
+                    if msg.type == "error"
+                    else console_warnings.append(msg.text)
+                    if msg.type == "warning"
+                    else None
+                ),
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "response",
+                lambda res: failed_requests.append(
+                    {"status": res.status, "url": res.url, "method": res.request.method}
+                )
+                if res.status >= 400
+                else None,
+            )
+
+            response = await page.goto(target_url, wait_until="networkidle", timeout=30000)
+            if wait_ms > 0:
+                await page.wait_for_timeout(wait_ms)
+
+            title = await page.title()
+            final_url = page.url
+            body_text = await page.evaluate("() => (document.body?.innerText || '').slice(0, 4000)")
+            interactive = await page.evaluate(
+                """() => {
+                    const els = Array.from(document.querySelectorAll('a, button, input, select, textarea, [role="button"]'));
+                    return els.slice(0, 40).map(el => ({
+                        tag: el.tagName.toLowerCase(),
+                        id: el.id || null,
+                        name: el.getAttribute('name') || null,
+                        type: el.getAttribute('type') || null,
+                        text: (el.innerText || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').trim().slice(0, 80)
+                    }));
+                }"""
+            )
+        finally:
+            await browser.close()
+
+    return {
+        "url": final_url,
+        "http_status": response.status if response else None,
+        "title": title,
+        "console_errors": console_errors[:30],
+        "console_warnings": console_warnings[:20],
+        "page_errors": page_errors[:20],
+        "failed_requests": failed_requests[:30],
+        "interactive_elements": interactive,
+        "visible_text_snippet": _truncate(body_text, 4000),
+    }
+
+
+@mcp.tool()
+async def interact_and_preview(
+    url: str,
+    actions_json: str,
+    viewport_width: int = 1280,
+    viewport_height: int = 800,
+    full_page: bool = False,
+) -> Image:
+    """
+    Open a URL, run a JSON list of browser interactions, and return the resulting PNG screenshot.
+
+    Supported actions in actions_json (JSON array):
+    - {"type": "click", "selector": "button#submit"}
+    - {"type": "fill", "selector": "input[name='email']", "value": "user@example.com"}
+    - {"type": "press", "selector": "input", "key": "Enter"}
+    - {"type": "wait_for_selector", "selector": ".dashboard", "timeout": 5000}
+    - {"type": "wait_ms", "ms": 1000}
+    - {"type": "scroll", "y": 600}
+    """
+    from playwright.async_api import async_playwright
+
+    target_url = _validate_preview_url(url)
+    actions = json.loads(actions_json)
+    if not isinstance(actions, list):
+        raise ValueError("actions_json must be a JSON array of action objects.")
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page(
+                viewport={"width": viewport_width, "height": viewport_height}
+            )
+            await page.goto(target_url, wait_until="networkidle", timeout=30000)
+
+            for step in actions:
+                action_type = step.get("type")
+                if action_type == "click":
+                    await page.locator(step["selector"]).first.click(timeout=10000)
+                elif action_type == "fill":
+                    await page.locator(step["selector"]).first.fill(str(step.get("value", "")), timeout=10000)
+                elif action_type == "press":
+                    await page.locator(step["selector"]).first.press(str(step["key"]), timeout=10000)
+                elif action_type == "wait_for_selector":
+                    await page.wait_for_selector(step["selector"], timeout=int(step.get("timeout", 5000)))
+                elif action_type == "wait_ms":
+                    await page.wait_for_timeout(min(int(step.get("ms", 500)), 10000))
+                elif action_type == "scroll":
+                    await page.evaluate(f"window.scrollBy(0, {int(step.get('y', 500))})")
+                else:
+                    raise ValueError(f"Unsupported action type: {action_type}")
+
+            await page.wait_for_timeout(500)
+            png_bytes = await page.screenshot(type="png", full_page=full_page)
+        finally:
+            await browser.close()
+
+    (PREVIEWS_DIR / "latest_interaction.png").write_bytes(png_bytes)
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+async def fetch_http(
+    url: str,
+    method: str = "GET",
+    headers_json: str | None = None,
+    body: str | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Send an HTTP request (ideal for testing local REST/JSON APIs on the VPS)."""
+    target_url = _validate_preview_url(url)
+    headers = json.loads(headers_json) if headers_json else {}
+    timeout = max(1, min(timeout, 60))
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        resp = await client.request(
+            method=method.upper(),
+            url=target_url,
+            headers=headers,
+            content=body.encode("utf-8") if body is not None else None,
+        )
+        return {
+            "status_code": resp.status_code,
+            "url": str(resp.url),
+            "headers": dict(resp.headers),
+            "body": _truncate(resp.text, 10000),
+        }
 
 
 def main() -> None:
