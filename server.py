@@ -1,15 +1,14 @@
 """
-VPS Coding MCP Server (Streamable HTTP + Live Visual Preview)
--------------------------------------------------------------
+VPS & Local Coding MCP Server (Cross-Platform: Linux, macOS & Windows)
+----------------------------------------------------------------------
 A full coding-agent Model Context Protocol (MCP) server built with FastMCP
 and Playwright for remote coding, background app management, live headless
 browser screenshot previews, console/network error inspection, and interactive
-UI testing on an Ubuntu / Linux VPS.
+UI testing on Ubuntu/Linux VPS or Windows PCs.
 """
 
 from __future__ import annotations
 
-import asyncio
 import fnmatch
 import json
 import os
@@ -33,10 +32,13 @@ from starlette.responses import JSONResponse
 
 load_dotenv()
 
+IS_WINDOWS = os.name == "nt"
+
 MCP_HOST = os.getenv("MCP_HOST", "0.0.0.0")
 MCP_PORT = int(os.getenv("MCP_PORT", "8765"))
 MCP_SECRET_TOKEN = os.getenv("MCP_SECRET_TOKEN", "").strip()
-WORKSPACE_DIR = Path(os.getenv("WORKSPACE_DIR", os.path.expanduser("~"))).resolve()
+_raw_workspace = os.getenv("WORKSPACE_DIR", "").strip()
+WORKSPACE_DIR = Path(_raw_workspace if _raw_workspace else os.path.expanduser("~")).resolve()
 CMD_TIMEOUT_SECONDS = int(os.getenv("CMD_TIMEOUT_SECONDS", "60"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "20000"))
 
@@ -69,6 +71,9 @@ BLOCKED_COMMAND_PATTERNS = [
     r":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;\s*:",
     r"\bshutdown\b",
     r"\breboot\b",
+    r"\bformat\s+[a-zA-Z]:",
+    r"\brd\s+/s\s+/q\s+[a-zA-Z]:\\?\s*$",
+    r"\bdel\s+/f\s+/s\s+/q\s+[a-zA-Z]:\\?\*?\s*$",
 ]
 
 
@@ -104,7 +109,7 @@ MANAGED_APPS: dict[str, ManagedApp] = {}
 mcp = FastMCP(
     name="vps-coding-mcp",
     instructions=(
-        "Full remote VPS coding agent server. "
+        "Full cross-platform remote coding agent server (Linux, macOS, Windows). "
         "Workflow: inspect code (list_directory, search_files, read_file), "
         "edit code (edit_file, write_file), launch dev servers (start_app, wait_for_port, get_app_logs), "
         "and visually verify the live running app using preview_page (returns a rendered screenshot), "
@@ -135,7 +140,7 @@ def _resolve_safe_path(relative_or_abs_path: str) -> Path:
 
 def _check_command_safety(command: str) -> None:
     for pattern in BLOCKED_COMMAND_PATTERNS:
-        if re.search(pattern, command):
+        if re.search(pattern, command, flags=re.IGNORECASE):
             raise ValueError(
                 f"Blocked potentially destructive command matching pattern: {pattern}"
             )
@@ -162,6 +167,7 @@ async def health_check(_request: Request) -> JSONResponse:
         {
             "status": "ok",
             "service": "vps-coding-mcp",
+            "platform": platform.system(),
             "workspace": str(WORKSPACE_DIR),
             "running_apps": sum(1 for app in MANAGED_APPS.values() if app.is_running()),
         }
@@ -175,7 +181,7 @@ async def health_check(_request: Request) -> JSONResponse:
 
 @mcp.tool()
 def list_directory(path: str = ".", max_depth: int = 2) -> str:
-    """List files and folders inside the VPS workspace up to max_depth."""
+    """List files and folders inside the workspace up to max_depth."""
     root = _resolve_safe_path(path)
     if not root.exists():
         return f"Error: path does not exist: {root}"
@@ -318,7 +324,7 @@ def search_files(
 
             for lineno, line in enumerate(text.splitlines(), start=1):
                 if pattern.search(line):
-                    rel = fpath.relative_to(WORKSPACE_DIR)
+                    rel = fpath.relative_to(WORKSPACE_DIR).as_posix()
                     matches.append(f"{rel}:{lineno}: {line.strip()}")
                     if len(matches) >= max_matches:
                         matches.append(f"... [reached max_matches={max_matches}]")
@@ -345,6 +351,8 @@ def run_command(command: str, cwd: str = ".", timeout: int = CMD_TIMEOUT_SECONDS
             cwd=str(work_dir),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         return {
@@ -378,7 +386,7 @@ def git_status(path: str = ".") -> str:
 
 @mcp.tool()
 def system_info() -> dict[str, Any]:
-    """Return basic VPS system metrics (OS, disk usage, Python/Node/Playwright availability)."""
+    """Return host system metrics (OS, disk usage, Python/Node/Playwright availability)."""
     disk = shutil.disk_usage(WORKSPACE_DIR)
     try:
         import playwright  # noqa: F401
@@ -389,6 +397,7 @@ def system_info() -> dict[str, Any]:
     return {
         "hostname": platform.node(),
         "os": platform.platform(),
+        "system": platform.system(),
         "python": platform.python_version(),
         "workspace": str(WORKSPACE_DIR),
         "disk_total_gb": round(disk.total / (1024**3), 2),
@@ -402,21 +411,35 @@ def system_info() -> dict[str, Any]:
 
 
 # ============================================================================
-# 2. Background App / Dev Server Manager Tools
+# 2. Cross-Platform Background App / Dev Server Manager Tools
 # ============================================================================
 
 
 def _terminate_managed_app(app: ManagedApp) -> None:
     if not app.is_running():
         return
-    try:
-        os.killpg(os.getpgid(app.process.pid), signal.SIGTERM)
-        app.process.wait(timeout=5)
-    except Exception:
+    if IS_WINDOWS:
         try:
-            os.killpg(os.getpgid(app.process.pid), signal.SIGKILL)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(app.process.pid)],
+                capture_output=True,
+                timeout=10,
+            )
+            app.process.wait(timeout=5)
         except Exception:
-            pass
+            try:
+                app.process.kill()
+            except Exception:
+                pass
+    else:
+        try:
+            os.killpg(os.getpgid(app.process.pid), signal.SIGTERM)
+            app.process.wait(timeout=5)
+        except Exception:
+            try:
+                os.killpg(os.getpgid(app.process.pid), signal.SIGKILL)
+            except Exception:
+                pass
 
 
 @mcp.tool()
@@ -428,7 +451,7 @@ def start_app(
 ) -> dict[str, Any]:
     """
     Start a background application or dev server (e.g. 'npm run dev', 'uvicorn app:app --port 3000').
-    If an app with the same name is already running, it is restarted cleanly.
+    Works on both Linux/macOS and Windows. Restarts cleanly if an app with the same name is running.
     """
     _check_command_safety(command)
     safe_name = _sanitize_name(name)
@@ -440,17 +463,23 @@ def start_app(
         _terminate_managed_app(MANAGED_APPS[safe_name])
 
     log_path = LOGS_DIR / f"{safe_name}.log"
-    log_file = open(log_path, "w", encoding="utf-8", buffering=1)
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace", buffering=1)
 
-    proc = subprocess.Popen(
-        command,
-        shell=True,
-        cwd=str(work_dir),
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True,
-    )
+    popen_kwargs: dict[str, Any] = {
+        "shell": True,
+        "cwd": str(work_dir),
+        "stdout": log_file,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if IS_WINDOWS:
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(command, **popen_kwargs)
 
     app = ManagedApp(
         name=safe_name,
@@ -489,7 +518,11 @@ def get_app_logs(name: str, tail_lines: int = 100) -> str:
     selected = lines[-tail_lines:]
     status = "unknown"
     if safe_name in MANAGED_APPS:
-        status = "running" if MANAGED_APPS[safe_name].is_running() else f"exited({MANAGED_APPS[safe_name].process.poll()})"
+        status = (
+            "running"
+            if MANAGED_APPS[safe_name].is_running()
+            else f"exited({MANAGED_APPS[safe_name].process.poll()})"
+        )
     header = f"Logs for '{safe_name}' (status: {status}, showing last {len(selected)} of {len(lines)} lines):"
     return _truncate(header + "\n" + "\n".join(selected))
 
@@ -563,7 +596,6 @@ async def preview_page(
         finally:
             await browser.close()
 
-    # Save latest preview to disk for reference
     (PREVIEWS_DIR / "latest_preview.png").write_bytes(png_bytes)
     return Image(data=png_bytes, format="png")
 
@@ -691,11 +723,17 @@ async def interact_and_preview(
                 if action_type == "click":
                     await page.locator(step["selector"]).first.click(timeout=10000)
                 elif action_type == "fill":
-                    await page.locator(step["selector"]).first.fill(str(step.get("value", "")), timeout=10000)
+                    await page.locator(step["selector"]).first.fill(
+                        str(step.get("value", "")), timeout=10000
+                    )
                 elif action_type == "press":
-                    await page.locator(step["selector"]).first.press(str(step["key"]), timeout=10000)
+                    await page.locator(step["selector"]).first.press(
+                        str(step["key"]), timeout=10000
+                    )
                 elif action_type == "wait_for_selector":
-                    await page.wait_for_selector(step["selector"], timeout=int(step.get("timeout", 5000)))
+                    await page.wait_for_selector(
+                        step["selector"], timeout=int(step.get("timeout", 5000))
+                    )
                 elif action_type == "wait_ms":
                     await page.wait_for_timeout(min(int(step.get("ms", 500)), 10000))
                 elif action_type == "scroll":
@@ -720,7 +758,7 @@ async def fetch_http(
     body: str | None = None,
     timeout: int = 15,
 ) -> dict[str, Any]:
-    """Send an HTTP request (ideal for testing local REST/JSON APIs on the VPS)."""
+    """Send an HTTP request (ideal for testing local REST/JSON APIs)."""
     target_url = _validate_preview_url(url)
     headers = json.loads(headers_json) if headers_json else {}
     timeout = max(1, min(timeout, 60))
@@ -743,12 +781,13 @@ async def fetch_http(
 def main() -> None:
     if not MCP_SECRET_TOKEN or MCP_SECRET_TOKEN == "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN":
         raise RuntimeError(
-            "MCP_SECRET_TOKEN is not set! Run ./setup.sh or set a strong random "
-            "MCP_SECRET_TOKEN in .env before exposing this server."
+            "MCP_SECRET_TOKEN is not set! Run ./setup.sh (Linux/macOS) or "
+            "powershell -ExecutionPolicy Bypass -File setup.ps1 (Windows), "
+            "or set a strong random MCP_SECRET_TOKEN in .env before starting."
         )
 
     mcp_path = f"/mcp/{MCP_SECRET_TOKEN}"
-    print(f"Starting vps-coding-mcp on http://{MCP_HOST}:{MCP_PORT}{mcp_path}")
+    print(f"Starting vps-coding-mcp ({platform.system()}) on http://{MCP_HOST}:{MCP_PORT}{mcp_path}")
     print(f"Workspace root: {WORKSPACE_DIR}")
     print(f"Health check:   http://{MCP_HOST}:{MCP_PORT}/health")
 
