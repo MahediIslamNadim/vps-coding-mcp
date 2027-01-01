@@ -1,8 +1,8 @@
-# VPS & Local Coding + 3D Motion Graphics MCP Server
+# VPS & Local Coding + 3D Motion Graphics + Pro Video Editing MCP Server
 
-Turn **Gemini** into a **full visual coding agent & 3D motion graphics studio** on your **Windows PC** or **Ubuntu / Instabox VPS** in 3 minutes.
+Turn **Gemini** into a **full visual coding agent, 3D motion graphics studio, and CapCut-style pro video editor** on your **Windows PC** or **Ubuntu / Instabox VPS** in 3 minutes.
 
-No Docker. No Blender install. No manual `.env` editing. Includes a built-in **Web Control Panel**, **one-click launchers** (`start.bat` & `start.sh`), background dev-server runner, **live browser screenshot previews**, and **deterministic Three.js WebGL + FFmpeg 3D motion graphic MP4 video rendering** (with optional voiceover audio).
+No Docker. No Blender install. No manual `.env` editing. Includes a built-in **Web Control Panel**, **one-click launchers** (`start.bat` & `start.sh`), background dev-server runner, **live browser screenshot previews**, **Three.js 3D motion-graphic MP4 rendering**, and a **9-tool CapCut-style Pro Video Editing Suite** powered by FFmpeg.
 
 ---
 
@@ -11,7 +11,7 @@ No Docker. No Blender install. No manual `.env` editing. Includes a built-in **W
 ### On Windows (Easiest — Double-Click!)
 
 1. **Install Python 3.10+** (from [python.org](https://www.python.org/downloads/) — check *"Add Python to PATH"*).
-2. *(For 3D MP4 videos)* Install **FFmpeg** once:
+2. *(For 3D & Pro Video Editing)* Install **FFmpeg** once:
    ```powershell
    winget install Gyan.FFmpeg
    ```
@@ -56,8 +56,8 @@ Open `https://<your-https-host>/dashboard/<YOUR_TOKEN>` in your browser to:
 - **Copy your exact Gemini Connector URL** in one click (zero manual URL typing).
 - **Change your Workspace Folder** without editing `.env` files.
 - **Monitor & stop running apps** and view live server logs.
-- **Watch & download your latest rendered 3D Motion Graphic MP4 video** right in the browser!
-- **See the latest screenshot preview** that Gemini captured from your app or 3D scene.
+- **Watch & download your latest rendered 3D or edited MP4 video** right in the browser!
+- **See the latest screenshot preview** that Gemini captured from your app, 3D scene, or video timeline.
 
 ---
 
@@ -66,22 +66,25 @@ Open `https://<your-https-host>/dashboard/<YOUR_TOKEN>` in your browser to:
 ### Coding & Visual QA
 - *"Start my web app on port 3000, take a desktop and mobile preview screenshot, and fix any layout issues."*
 - *"Check `http://127.0.0.1:5173` for console errors or failed API requests and fix them."*
-- *"Fill out the login form on `http://127.0.0.1:3000`, click Submit, and show me the preview."*
 
 ### 3D Motion Graphics Video Creation
 - *"Create a 5-second 1080x1920 vertical 3D motion graphic intro video with glowing 3D geometry and kinetic title text, preview frame at 2 seconds first, then render to `videos/intro.mp4`."*
-- *"Build a custom Three.js 3D product showcase animation, inspect keyframes at 1s and 4s, and export a 1920x1080 30fps MP4 with my voiceover `audio/narration.wav`."*
+
+### CapCut-Style Pro Video Editing
+- *"Join `clips/1.mp4`, `clips/2.mp4`, and `clips/3.mp4` with smooth `slideleft` transitions, apply `teal_orange` cinematic color grading with vignette, burn `captions.srt` in `yellow_pop` style, mix `voiceover.wav` + `bgm.mp3` at 15% volume with loudness normalization, and reframe for YouTube Shorts (1080x1920)."*
+- *"Trim `raw.mp4` from 4.5s to 18s at 1.25x speed, add my `logo.png` watermark in the top-right corner, and show me a preview frame at 5 seconds."*
 
 ---
 
-## Included MCP Tools (21 Total)
+## Included MCP Tools (30 Total)
 
 | Category | Tools |
 | --- | --- |
-| **Code & Files** | `list_directory`, `read_file`, `write_file`, `edit_file`, `delete_file`, `search_files`, `git_status`, `run_command`, `system_info` |
-| **App Runner** | `start_app`, `list_apps`, `get_app_logs`, `stop_app`, `wait_for_port` |
-| **Visual Preview & QA** | `preview_page` (live PNG screenshot), `inspect_page` (console/JS/4xx/5xx errors + DOM), `interact_and_preview` (click/fill/scroll + screenshot), `fetch_http` |
-| **3D Motion Graphics Studio** | `create_3d_scene_template` (Three.js starter scene), `preview_3d_frame` (inspect exact 3D timestamp as PNG), `render_3d_video` (deterministic frame-by-frame WebGL + FFmpeg H.264 MP4 export with optional audio) |
+| **Code & Files (9)** | `list_directory`, `read_file`, `write_file`, `edit_file`, `delete_file`, `search_files`, `git_status`, `run_command`, `system_info` |
+| **App Runner (5)** | `start_app`, `list_apps`, `get_app_logs`, `stop_app`, `wait_for_port` |
+| **Visual Preview & QA (4)** | `preview_page` (live PNG screenshot), `inspect_page` (console/JS/4xx/5xx errors + DOM), `interact_and_preview` (click/fill/scroll + screenshot), `fetch_http` |
+| **3D Motion Graphics (3)** | `create_3d_scene_template`, `preview_3d_frame`, `render_3d_video` (Three.js WebGL + FFmpeg H.264 MP4) |
+| **Pro Video Editing (9)** | `probe_video`, `preview_video_frame`, `trim_and_speed_video` (0.25x–4x speed ramp), `concat_with_transitions` (19 `xfade` transitions + audio crossfade), `color_grade_and_effects` (cinematic/warm/cool/teal_orange/vintage/bw_dramatic/vibrant + vignette/sharpen/fades), `add_subtitles_and_text` (CapCut-style bold SRT + title overlays), `mix_audio_tracks` (multi-track VO + BGM + `-14 LUFS` loudnorm), `resize_for_platform` (Shorts/Reels/TikTok/YouTube/Square + blurred background), `overlay_pip_or_watermark` (PiP video or PNG logo) |
 
 ---
 
@@ -97,9 +100,9 @@ sudo systemctl enable --now vps-coding-mcp
 
 ## Troubleshooting
 
-- **3D video says `ffmpeg is not installed`:**
+- **Video tools say `ffmpeg is not installed`:**
   - Ubuntu/Linux: `sudo apt-get update && sudo apt-get install -y ffmpeg`
-  - Windows: `winget install Gyan.FFmpeg` (then reopen terminal)
+  - Windows: `winget install Gyan.FFmpeg` (then reopen PowerShell)
 - **Windows says script execution is blocked:** Double-click `start.bat` (it handles execution policy automatically).
 - **Linux says `ensurepip` or `venv` missing:** Run `sudo apt-get update && sudo apt-get install -y python3-venv` and run `./start.sh` again.
 - **Port `8765` is already in use:** Change `MCP_PORT=8766` in `.env` and restart.

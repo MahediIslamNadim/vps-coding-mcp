@@ -1,11 +1,9 @@
 """
-VPS & Local Coding MCP Server
-(Cross-Platform + Web Control Panel + Live Visual Preview + 3D Motion Graphics Studio)
---------------------------------------------------------------------------------------
-A full coding-agent Model Context Protocol (MCP) server built with FastMCP,
-Playwright (WebGL/Chromium), and FFmpeg for remote coding, background app
-management, live browser previews, and deterministic 3D motion-graphic video
-rendering on Linux, macOS, and Windows.
+VPS & Local Coding + 3D Motion Graphics + Pro Video Editing MCP Server
+(Cross-Platform: Linux, macOS & Windows + Built-in Web Control Panel)
+----------------------------------------------------------------------
+A full coding-agent, 3D motion-graphics studio, and CapCut-style pro video
+editor exposed via Model Context Protocol (FastMCP Streamable HTTP).
 """
 
 from __future__ import annotations
@@ -33,6 +31,8 @@ from fastmcp import FastMCP
 from fastmcp.utilities.types import Image
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+
+import video_editor as ve
 
 APP_ROOT = Path(__file__).resolve().parent
 ENV_FILE = APP_ROOT / ".env"
@@ -121,12 +121,12 @@ MANAGED_APPS: dict[str, ManagedApp] = {}
 mcp = FastMCP(
     name="vps-coding-mcp",
     instructions=(
-        "Full cross-platform remote coding and 3D motion-graphics agent server (Linux, macOS, Windows). "
-        "Coding workflow: list_directory, search_files, read_file, edit_file, write_file, start_app, "
-        "wait_for_port, get_app_logs, preview_page, inspect_page, interact_and_preview. "
-        "3D Motion Graphics workflow: create_3d_scene_template (or write a custom Three.js HTML scene "
-        "defining window.renderFrame(frame, totalFrames, timeSec)), visually inspect keyframes with "
-        "preview_3d_frame, then render smooth MP4 video with render_3d_video (optionally with audio)."
+        "Full cross-platform remote coding, 3D motion graphics, and CapCut-style pro video editing server. "
+        "Coding: list_directory, search_files, read_file, edit_file, write_file, start_app, wait_for_port, "
+        "get_app_logs, preview_page, inspect_page, interact_and_preview. "
+        "3D Motion Graphics: create_3d_scene_template, preview_3d_frame, render_3d_video. "
+        "Pro Video Editing: probe_video, preview_video_frame, trim_and_speed_video, concat_with_transitions, "
+        "color_grade_and_effects, add_subtitles_and_text, mix_audio_tracks, resize_for_platform, overlay_pip_or_watermark."
     ),
 )
 
@@ -174,6 +174,13 @@ def _validate_preview_url(url: str) -> str:
 
 def _is_valid_token(candidate: str) -> bool:
     return bool(MCP_SECRET_TOKEN) and secrets.compare_digest(candidate, MCP_SECRET_TOKEN)
+
+
+def _update_latest_video(video_file: Path) -> None:
+    try:
+        shutil.copy2(video_file, PREVIEWS_DIR / "latest_video.mp4")
+    except Exception:
+        pass
 
 
 def _save_env_values(updates: dict[str, str]) -> None:
@@ -229,7 +236,7 @@ async def landing_page(_request: Request) -> HTMLResponse:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>VPS Coding MCP Server</title>
+  <title>VPS Coding & Video Studio MCP</title>
   <style>
     body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 32px 16px; display: flex; justify-content: center; }}
     .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; max-width: 520px; width: 100%; padding: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }}
@@ -245,8 +252,8 @@ async def landing_page(_request: Request) -> HTMLResponse:
 <body>
   <div class="card">
     <div class="badge">● Online · {html.escape(platform.system())}</div>
-    <h1>VPS Coding MCP Server</h1>
-    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and preview 3D motion graphic videos.</p>
+    <h1>VPS Coding & Video Studio MCP</h1>
+    <p>Enter your <code>MCP_SECRET_TOKEN</code> (from your terminal or <code>.env</code> file) to open the Control Panel, copy your Gemini Connector URL, manage running apps, and watch rendered/edited videos.</p>
     <form onsubmit="event.preventDefault(); const t=document.getElementById('tok').value.trim(); if(t) location.href='/dashboard/'+encodeURIComponent(t);">
       <input id="tok" type="password" placeholder="Paste MCP_SECRET_TOKEN here..." required>
       <button type="submit">Open Control Panel</button>
@@ -281,13 +288,13 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     preview_html = (
         f'<img class="preview" src="/api/{safe_token}/preview/latest?t={ts}" alt="Latest preview">'
         if has_preview
-        else '<p style="color:#64748b;">No preview captured yet. Ask Gemini: <em>"Start my app and take a preview screenshot."</em></p>'
+        else '<p style="color:#64748b;">No preview captured yet. Ask Gemini to preview a web app, 3D scene, or video frame.</p>'
     )
     video_html = (
         f'<video class="preview" controls src="/api/{safe_token}/video/latest?t={ts}"></video>'
-        f'<div style="margin-top:10px;"><a class="btn btn-secondary" download="3d_motion_graphic.mp4" href="/api/{safe_token}/video/latest?t={ts}">Download Latest MP4</a></div>'
+        f'<div style="margin-top:10px;"><a class="btn btn-secondary" download="studio_output.mp4" href="/api/{safe_token}/video/latest?t={ts}">Download Latest MP4</a></div>'
         if has_video
-        else '<p style="color:#64748b;">No 3D motion graphic video rendered yet. Ask Gemini: <em>"Create a 5-second 3D motion graphic intro video."</em></p>'
+        else '<p style="color:#64748b;">No video rendered or edited yet. Ask Gemini to create a 3D motion graphic or edit a video.</p>'
     )
 
     page = f"""<!doctype html>
@@ -295,7 +302,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Control Panel · VPS Coding MCP</title>
+  <title>Control Panel · VPS Coding & Video Studio MCP</title>
   <style>
     * {{ box-sizing: border-box; }}
     body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px 16px; }}
@@ -327,7 +334,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
   <div class="wrap">
     <div class="header">
       <div>
-        <h1>VPS Coding MCP · Control Panel</h1>
+        <h1>VPS Coding & Video Studio MCP</h1>
         <p style="margin:4px 0 0;">Platform: <strong>{html.escape(platform.platform())}</strong></p>
       </div>
       <div class="badge">● Server Active</div>
@@ -373,14 +380,14 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     </div>
 
     <div class="card">
-      <h2>4. Latest 3D Motion Graphic Video</h2>
-      <p>Rendered with Three.js + Playwright WebGL + FFmpeg via <code>render_3d_video</code>.</p>
+      <h2>4. Latest Rendered / Edited Video</h2>
+      <p>Watch and download your latest 3D motion graphic or CapCut-style edited MP4 right here.</p>
       {video_html}
     </div>
 
     <div class="card">
       <h2>5. Latest Live Preview Screenshot</h2>
-      <p>Whenever Gemini calls <code>preview_page</code> or <code>preview_3d_frame</code>, the latest screenshot appears here too.</p>
+      <p>Whenever Gemini previews a web app, 3D scene frame, or video timeline frame, it appears here too.</p>
       {preview_html}
     </div>
   </div>
@@ -761,6 +768,7 @@ def system_info() -> dict[str, Any]:
         "has_npm": shutil.which("npm") is not None,
         "has_playwright": has_playwright,
         "has_ffmpeg": shutil.which("ffmpeg") is not None,
+        "has_ffprobe": shutil.which("ffprobe") is not None,
         "managed_apps_running": sum(1 for a in MANAGED_APPS.values() if a.is_running()),
     }
 
@@ -804,10 +812,7 @@ def start_app(
     cwd: str = ".",
     port: int | None = None,
 ) -> dict[str, Any]:
-    """
-    Start a background application or dev server (e.g. 'npm run dev', 'uvicorn app:app --port 3000').
-    Works on both Linux/macOS and Windows. Restarts cleanly if an app with the same name is running.
-    """
+    """Start or restart a background application or dev server (Linux, macOS & Windows)."""
     _check_command_safety(command)
     safe_name = _sanitize_name(name)
     work_dir = _resolve_safe_path(cwd)
@@ -920,11 +925,7 @@ async def preview_page(
     wait_ms: int = 1500,
     selector: str | None = None,
 ) -> Image:
-    """
-    Open a URL (e.g. 'http://127.0.0.1:3000') in headless Chromium and return a
-    live PNG screenshot directly so the AI coding agent can visually inspect the UI.
-    Use viewport_width=390, viewport_height=844 to preview mobile layouts.
-    """
+    """Open a URL in headless Chromium and return a live PNG screenshot for visual inspection."""
     from playwright.async_api import async_playwright
 
     target_url = _validate_preview_url(url)
@@ -961,11 +962,7 @@ async def inspect_page(
     viewport_height: int = 800,
     wait_ms: int = 1500,
 ) -> dict[str, Any]:
-    """
-    Open a URL in headless Chromium and collect runtime diagnostics:
-    HTTP status, page title, console errors/warnings, uncaught JS exceptions,
-    failed network requests (4xx/5xx), visible text preview, and interactive elements.
-    """
+    """Collect HTTP status, console errors/warnings, JS exceptions, failed 4xx/5xx requests, and DOM elements."""
     from playwright.async_api import async_playwright
 
     target_url = _validate_preview_url(url)
@@ -1046,17 +1043,7 @@ async def interact_and_preview(
     viewport_height: int = 800,
     full_page: bool = False,
 ) -> Image:
-    """
-    Open a URL, run a JSON list of browser interactions, and return the resulting PNG screenshot.
-
-    Supported actions in actions_json (JSON array):
-    - {"type": "click", "selector": "button#submit"}
-    - {"type": "fill", "selector": "input[name='email']", "value": "user@example.com"}
-    - {"type": "press", "selector": "input", "key": "Enter"}
-    - {"type": "wait_for_selector", "selector": ".dashboard", "timeout": 5000}
-    - {"type": "wait_ms", "ms": 1000}
-    - {"type": "scroll", "y": 600}
-    """
+    """Run a JSON array of UI interactions (click, fill, press, scroll, wait_for_selector, wait_ms) and return PNG screenshot."""
     from playwright.async_api import async_playwright
 
     target_url = _validate_preview_url(url)
@@ -1145,11 +1132,7 @@ def create_3d_scene_template(
     accent_color: str = "#38bdf8",
     bg_color: str = "#070b1a",
 ) -> str:
-    """
-    Generate a ready-to-render Three.js 3D motion graphics HTML scene with a
-    deterministic window.renderFrame(frame, totalFrames, timeSec) hook.
-    Customize the HTML file, preview keyframes with preview_3d_frame, then export MP4 with render_3d_video.
-    """
+    """Generate a ready-to-render Three.js 3D motion graphics HTML scene with window.renderFrame(frame, totalFrames, timeSec)."""
     target = _resolve_safe_path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1204,7 +1187,6 @@ def create_3d_scene_template(
     renderer.setClearColor("{safe_bg}", 1);
     document.body.appendChild(renderer.domElement);
 
-    // Lighting
     const ambient = new THREE.AmbientLight(0xffffff, 0.55);
     scene.add(ambient);
 
@@ -1216,7 +1198,6 @@ def create_3d_scene_template(
     rimLight.position.set(-4, 2, -2);
     scene.add(rimLight);
 
-    // Hero 3D centerpiece (TorusKnot + Orbiting Crystals)
     const heroGroup = new THREE.Group();
     const knotGeo = new THREE.TorusKnotGeometry(1.1, 0.34, 180, 28);
     const knotMat = new THREE.MeshStandardMaterial({{
@@ -1238,7 +1219,6 @@ def create_3d_scene_template(
     heroGroup.add(ring1, ring2);
     scene.add(heroGroup);
 
-    // Floating 3D starfield / particles
     const particleCount = 240;
     const positions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {{
@@ -1261,7 +1241,6 @@ def create_3d_scene_template(
       return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
     }}
 
-    // Deterministic frame renderer called by Playwright for zero-drop 3D video export
     window.renderFrame = function(frame, totalFrames, t) {{
       const p = totalFrames > 1 ? frame / (totalFrames - 1) : 0;
 
@@ -1270,15 +1249,12 @@ def create_3d_scene_template(
       ring1.rotation.z = t * 0.5;
       ring2.rotation.x = -t * 0.4;
       heroGroup.position.y = Math.sin(t * 1.8) * 0.18 + 0.35;
-
       particles.rotation.y = t * 0.18;
 
-      // Smooth cinematic camera orbit
       camera.position.x = Math.sin(p * Math.PI * 2 * 0.35) * 1.4;
       camera.position.z = 6.8 - Math.sin(p * Math.PI) * 1.1;
       camera.lookAt(0, 0.25, 0);
 
-      // Kinetic title reveal
       const titleProg = easeOutCubic((t - 0.3) / 0.9);
       const subProg = easeOutCubic((t - 0.7) / 0.9);
       titleEl.style.opacity = titleProg.toFixed(3);
@@ -1289,7 +1265,6 @@ def create_3d_scene_template(
       renderer.render(scene, camera);
     }};
 
-    // Render frame 0 immediately for browser previews
     window.renderFrame(0, 150, 0);
   </script>
 </body>
@@ -1308,12 +1283,7 @@ async def preview_3d_frame(
     width: int = 1280,
     height: int = 720,
 ) -> Image:
-    """
-    Render a single frame of a 3D motion graphics HTML scene (Three.js / WebGL / Canvas)
-    at an exact timestamp (time_sec) and return a PNG Image so Gemini can visually inspect
-    lighting, framing, 3D geometry, and text before rendering the full MP4 video.
-    Use width=1080, height=1920 for vertical Shorts/Reels/TikTok, or 1920x1080 / 1280x720 for landscape.
-    """
+    """Render a single keyframe of a 3D motion graphics HTML scene at time_sec and return a PNG Image."""
     from playwright.async_api import async_playwright
 
     scene_file = _resolve_safe_path(html_path)
@@ -1354,30 +1324,10 @@ async def render_3d_video(
     height: int = 720,
     audio_path: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Render a smooth, deterministic 3D motion graphics MP4 video from a Three.js / WebGL HTML scene
-    using Playwright headless Chromium + FFmpeg (H.264, yuv420p).
-
-    - html_path: Path to an HTML scene inside WORKSPACE_DIR defining window.renderFrame(frame, totalFrames, timeSec).
-    - output_mp4_path: Output MP4 path inside WORKSPACE_DIR.
-    - duration_sec: Video length in seconds (0.5 to 60).
-    - fps: Frames per second (10 to 60, default 30).
-    - width / height: e.g. 1280x720 or 1920x1080 (landscape), 1080x1920 (vertical Shorts/Reels).
-    - audio_path: Optional path to a WAV/MP3 voiceover or soundtrack file inside WORKSPACE_DIR.
-    """
+    """Render a deterministic 3D motion graphics MP4 video from a Three.js / WebGL HTML scene using Playwright + FFmpeg."""
     from playwright.async_api import async_playwright
 
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        hint = (
-            "winget install Gyan.FFmpeg"
-            if IS_WINDOWS
-            else "sudo apt-get update && sudo apt-get install -y ffmpeg"
-        )
-        return {
-            "error": f"ffmpeg is not installed on this machine. Install it first: {hint}"
-        }
-
+    ffmpeg_bin = ve.require_ffmpeg()
     scene_file = _resolve_safe_path(html_path)
     if not scene_file.is_file():
         return {"error": f"Scene HTML file not found: {scene_file}"}
@@ -1395,7 +1345,6 @@ async def render_3d_video(
     fps = max(10, min(fps, 60))
     width = max(320, min(width, 2560))
     height = max(320, min(height, 2560))
-    # H.264 yuv420p requires even dimensions
     width -= width % 2
     height -= height % 2
 
@@ -1421,7 +1370,6 @@ async def render_3d_video(
             finally:
                 await browser.close()
 
-        # Encode frames to MP4 with FFmpeg
         cmd = [
             ffmpeg_bin,
             "-y",
@@ -1456,14 +1404,9 @@ async def render_3d_video(
             timeout=300,
         )
         if proc.returncode != 0:
-            return {
-                "error": "FFmpeg encoding failed.",
-                "stderr": _truncate(proc.stderr, 4000),
-            }
+            return {"error": "FFmpeg encoding failed.", "stderr": _truncate(proc.stderr, 4000)}
 
-    # Copy to latest_video.mp4 so the owner can watch/download it in the Web Control Panel
-    shutil.copy2(out_mp4, PREVIEWS_DIR / "latest_video.mp4")
-
+    _update_latest_video(out_mp4)
     return {
         "status": "rendered",
         "output_mp4": str(out_mp4),
@@ -1477,6 +1420,267 @@ async def render_3d_video(
     }
 
 
+# ============================================================================
+# 5. Pro Video Editing Suite (CapCut-Style FFmpeg Tools)
+# ============================================================================
+
+
+@mcp.tool()
+def probe_video(video_path: str) -> dict[str, Any]:
+    """Inspect a video/audio file (duration, resolution, FPS, codecs, audio streams, bitrate)."""
+    target = _resolve_safe_path(video_path)
+    if not target.is_file():
+        return {"error": f"File not found: {target}"}
+    return ve.probe_media(target)
+
+
+@mcp.tool()
+def preview_video_frame(video_path: str, time_sec: float = 1.0) -> Image:
+    """Extract a PNG frame from any video at time_sec so Gemini can visually inspect edits, captions, or color grading."""
+    target = _resolve_safe_path(video_path)
+    if not target.is_file():
+        raise ValueError(f"Video file not found: {target}")
+    png_bytes = ve.extract_frame_png(target, time_sec)
+    (PREVIEWS_DIR / "latest_preview.png").write_bytes(png_bytes)
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+def trim_and_speed_video(
+    input_path: str,
+    output_path: str,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+    speed: float = 1.0,
+) -> dict[str, Any]:
+    """Trim a video clip (start_sec to end_sec) and optionally apply speed ramping (0.25x slow-mo to 4.0x timelapse)."""
+    src = _resolve_safe_path(input_path)
+    dst = _resolve_safe_path(output_path)
+    if not src.is_file():
+        return {"error": f"Input video not found: {src}"}
+    res = ve.trim_and_speed(src, dst, start_sec=start_sec, end_sec=end_sec, speed=speed)
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def concat_with_transitions(
+    clip_paths_json: str,
+    output_path: str,
+    transition: str = "fade",
+    transition_duration: float = 0.5,
+    width: int | None = None,
+    height: int | None = None,
+    fps: int = 30,
+) -> dict[str, Any]:
+    """
+    Join multiple video clips with CapCut-style smooth transitions and audio crossfades.
+    - clip_paths_json: JSON array of clip paths inside WORKSPACE_DIR (e.g. '["clips/1.mp4", "clips/2.mp4"]').
+    - transition: fade, fadeblack, wipeleft, wiperight, slideleft, slideright, smoothleft, smoothright, circleopen, dissolve, zoomin, radial.
+    """
+    raw_list = json.loads(clip_paths_json)
+    if not isinstance(raw_list, list) or len(raw_list) < 2:
+        return {"error": "clip_paths_json must be a JSON array with at least 2 video paths."}
+    clips = [_resolve_safe_path(str(p)) for p in raw_list]
+    for c in clips:
+        if not c.is_file():
+            return {"error": f"Clip not found: {c}"}
+    dst = _resolve_safe_path(output_path)
+    res = ve.concat_with_transitions(
+        clips,
+        dst,
+        transition=transition,
+        transition_duration=transition_duration,
+        width=width,
+        height=height,
+        fps=fps,
+    )
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def color_grade_and_effects(
+    input_path: str,
+    output_path: str,
+    preset: str = "cinematic",
+    brightness: float = 0.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    vignette: bool = False,
+    sharpen: bool = False,
+    fade_in_sec: float = 0.0,
+    fade_out_sec: float = 0.0,
+) -> dict[str, Any]:
+    """
+    Apply CapCut-style cinematic color grading and visual effects.
+    Presets: cinematic, warm, cool, teal_orange, vintage, bw_dramatic, vibrant, none.
+    """
+    src = _resolve_safe_path(input_path)
+    dst = _resolve_safe_path(output_path)
+    if not src.is_file():
+        return {"error": f"Input video not found: {src}"}
+    res = ve.color_grade_and_effects(
+        src,
+        dst,
+        preset=preset,
+        brightness=brightness,
+        contrast=contrast,
+        saturation=saturation,
+        vignette=vignette,
+        sharpen=sharpen,
+        fade_in_sec=fade_in_sec,
+        fade_out_sec=fade_out_sec,
+    )
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def add_subtitles_and_text(
+    input_path: str,
+    output_path: str,
+    srt_path: str | None = None,
+    title_text: str | None = None,
+    title_start_sec: float = 0.0,
+    title_end_sec: float = 3.5,
+    font_size: int = 48,
+    text_color: str = "white",
+    position: str = "bottom",
+    subtitle_style: str = "capcut_bold",
+) -> dict[str, Any]:
+    """
+    Burn styled CapCut-like subtitles (.srt) and/or bold title text overlays onto a video.
+    subtitle_style options: capcut_bold, yellow_pop, boxed.
+    position options: top, center, bottom.
+    """
+    src = _resolve_safe_path(input_path)
+    dst = _resolve_safe_path(output_path)
+    if not src.is_file():
+        return {"error": f"Input video not found: {src}"}
+    srt_file = _resolve_safe_path(srt_path) if srt_path else None
+    if srt_file and not srt_file.is_file():
+        return {"error": f"SRT file not found: {srt_file}"}
+
+    res = ve.add_subtitles_and_text(
+        src,
+        dst,
+        srt_path=srt_file,
+        title_text=title_text,
+        title_start_sec=title_start_sec,
+        title_end_sec=title_end_sec,
+        font_size=font_size,
+        text_color=text_color,
+        position=position,
+        subtitle_style=subtitle_style,
+    )
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def mix_audio_tracks(
+    video_path: str,
+    output_path: str,
+    voiceover_path: str | None = None,
+    bgm_path: str | None = None,
+    original_volume: float = 1.0,
+    voiceover_volume: float = 1.0,
+    bgm_volume: float = 0.18,
+    normalize_loudness: bool = True,
+    fade_out_audio_sec: float = 1.0,
+) -> dict[str, Any]:
+    """
+    Pro multi-track audio mixer: combine video audio, voiceover, and looping background music
+    with per-track volume control, broadcast -14 LUFS loudness normalization, and audio fade-out.
+    """
+    src = _resolve_safe_path(video_path)
+    dst = _resolve_safe_path(output_path)
+    if not src.is_file():
+        return {"error": f"Video not found: {src}"}
+    vo = _resolve_safe_path(voiceover_path) if voiceover_path else None
+    bgm = _resolve_safe_path(bgm_path) if bgm_path else None
+    if vo and not vo.is_file():
+        return {"error": f"Voiceover file not found: {vo}"}
+    if bgm and not bgm.is_file():
+        return {"error": f"BGM file not found: {bgm}"}
+
+    res = ve.mix_audio_tracks(
+        src,
+        dst,
+        voiceover_path=vo,
+        bgm_path=bgm,
+        original_volume=original_volume,
+        voiceover_volume=voiceover_volume,
+        bgm_volume=bgm_volume,
+        normalize_loudness=normalize_loudness,
+        fade_out_audio_sec=fade_out_audio_sec,
+    )
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def resize_for_platform(
+    input_path: str,
+    output_path: str,
+    platform_preset: str = "shorts",
+    blur_background: bool = True,
+) -> dict[str, Any]:
+    """
+    Reframe video for social platforms: shorts/reels/tiktok (1080x1920), youtube (1920x1080),
+    square (1080x1080), or portrait (1080x1350). Set blur_background=True for CapCut-style blurred canvas fill.
+    """
+    src = _resolve_safe_path(input_path)
+    dst = _resolve_safe_path(output_path)
+    if not src.is_file():
+        return {"error": f"Input video not found: {src}"}
+    res = ve.resize_for_platform(
+        src,
+        dst,
+        platform_preset=platform_preset,
+        blur_background=blur_background,
+    )
+    _update_latest_video(dst)
+    return res
+
+
+@mcp.tool()
+def overlay_pip_or_watermark(
+    base_video_path: str,
+    overlay_path: str,
+    output_path: str,
+    position: str = "top_right",
+    scale_width: int = 320,
+    opacity: float = 1.0,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+) -> dict[str, Any]:
+    """
+    Add a Picture-in-Picture (PiP) video or PNG logo/watermark overlay onto a video.
+    position options: top_left, top_right, bottom_left, bottom_right, center.
+    """
+    base = _resolve_safe_path(base_video_path)
+    ov = _resolve_safe_path(overlay_path)
+    dst = _resolve_safe_path(output_path)
+    if not base.is_file():
+        return {"error": f"Base video not found: {base}"}
+    if not ov.is_file():
+        return {"error": f"Overlay file not found: {ov}"}
+    res = ve.overlay_pip_or_watermark(
+        base,
+        ov,
+        dst,
+        position=position,
+        scale_width=scale_width,
+        opacity=opacity,
+        start_sec=start_sec,
+        end_sec=end_sec,
+    )
+    _update_latest_video(dst)
+    return res
+
+
 def main() -> None:
     if not MCP_SECRET_TOKEN or MCP_SECRET_TOKEN == "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN":
         raise RuntimeError(
@@ -1487,7 +1691,7 @@ def main() -> None:
     mcp_path = f"/mcp/{MCP_SECRET_TOKEN}"
     print("")
     print("============================================================")
-    print(f"  VPS Coding & 3D Studio MCP Server ({platform.system()}) is LIVE!")
+    print(f"  VPS Coding & Video Studio MCP ({platform.system()}) is LIVE!")
     print("============================================================")
     print(f"  Control Panel: http://127.0.0.1:{MCP_PORT}/dashboard/{MCP_SECRET_TOKEN}")
     print(f"  MCP Endpoint:  http://127.0.0.1:{MCP_PORT}{mcp_path}")
